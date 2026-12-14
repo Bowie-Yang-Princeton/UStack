@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from .. import ebl_flow as ef
 from .style import PALETTE, QtCore, QtWidgets, button, label
-from .widgets import buttons_row, modernize
+from .widgets import RuleLinks, buttons_row, modernize
 
 Qt = QtCore.Qt
 
@@ -26,6 +26,9 @@ class IssuePopup(QtWidgets.QFrame):
         self.rule = issue.get("rule")
         if self.rule:
             lay.addWidget(label(f"Rule: {self._rule_text()}", "muted", wrap=True))
+        self.links = RuleLinks(panel.app.config)         # opens the Rules window on it (user, 2026-11-22)
+        if self.links.set_text(issue.get("message", ""), [self.rule]):
+            lay.addWidget(self.links)
         change = button("Change rule…", self._change, None,
                         "Edit the lab value behind this error (saved to config/), then check again" if self.rule else
                         "No lab value is behind this error (a design condition)")

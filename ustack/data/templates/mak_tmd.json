@@ -189,6 +189,12 @@
     "Release at 200 °C (Xia 2024; 180 °C for MoTe2, Kang 2025) with the BG in the gap between the electrode columns; the WSe2 reaches past the bottom hBN onto the finger tips.",
     "EBL + evaporation of the contact gates and split gates.   [UStack Stage 2: contact gates + split gates]"
   ],
+  "ebl_steps": [
+    "hall_bars",
+    "contact_gate",
+    "split_gate",
+    "electrodes"
+  ],
   "stage2": {},
   "history": [],
   "validation": {}

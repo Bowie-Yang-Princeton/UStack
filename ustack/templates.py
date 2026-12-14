@@ -32,7 +32,7 @@ def _read(path: Path, builtin: bool) -> TemplateInfo | None:
                         builtin, path, data.get("description", ""))
 
 
-BUILTIN_ORDER = ("xu_tmd", "mak_tmd", "xia_graphene", "ju_rhombohedral")
+BUILTIN_ORDER = ("xu_tmd", "mak_tmd", "xia_graphene", "ju_rhombohedral", "mattg_metal_gates")
 
 
 def list_templates() -> list[TemplateInfo]:
@@ -77,6 +77,9 @@ def new_device_from(template: DeviceSpec, name: str | None = None) -> DeviceSpec
     spec.stage2 = {}
     spec.validation = {}
     spec.history = [{"time": spec.created, "note": f"Created from template '{template.template_id or template.name}'"}]
+    if spec.ebl_steps is None:                       # a template saved before it kept its EBL steps: what its stack needs
+        from .ebl_steps import default_steps
+        spec.ebl_steps = default_steps(spec)
     return spec
 
 
@@ -188,4 +191,6 @@ def build_from_scratch(name: str, config, substrate: str, bottom_gate: str | Non
     assign_roles(spec, config)
     spec.description = "Built from scratch in UStack."
     spec.history = [{"time": spec.created, "note": "Built from scratch"}]
+    from .ebl_steps import default_steps
+    spec.ebl_steps = default_steps(spec, config)       # what the stack needs (changed in Stage 2 › Edit steps…)
     return spec

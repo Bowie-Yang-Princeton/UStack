@@ -117,9 +117,24 @@ def test_auto_design_places_the_flakes_for_the_patterns(cfg):
     src = {}
     pats = ef.layout_patterns(s, f, None, src)
     assert src[cg] == "stage2" and len(pats[pt]) == len(f.step("hall_bars").shapes["prepattern_contacts"])
-    # nothing to move: said so
-    with pytest.raises(ValueError, match="No flake may move"):
-        al.auto_design(spec, cfg, flow, movable=set(), pairs=6)
+    # every flake fixed (user, 2026-11-22): nothing moves, a preliminary design of the metal on the flakes as they are
+    placed = {l.uid: [tuple(q) for q in l.outline] for l in spec.layers if l.outline}
+    fixed_run = al.auto_design(spec, cfg, flow, movable=set(), pairs=6)
+    assert fixed_run
+    c = fixed_run[0]
+    assert c.pairs == 6 and c.comb and set(c.zones) == {"bg", "tg"} and any("Every flake fixed" in n for n in c.notes)
+    for uid, poly in placed.items():
+        if uid in c.outlines:
+            assert np.allclose(np.asarray(c.outlines[uid], float), np.asarray(poly, float), atol=1e-6), uid
+    assert all(abs(x) < 1e-6 for pose in c.poses.values() for x in pose)
+    # fixed flakes that break the rules: still designed, the problems said
+    spec.layer("MBN").outline = [list(q) for q in al._moved(spec.layer("MBN").outline, 60.0, 0.0)]   # off the device
+    c = al.auto_design(spec, cfg, flow, movable=set(), pairs=6)[0]
+    assert c.pairs == 6 and not c.comb
+    assert any("does not meet its placement rules" in n or "does not fit" in n for n in c.notes)
+    # more pairs asked than the fixed device layers hold: the preliminary design has as many as they hold (said)
+    c = al.auto_design(spec, cfg, flow, movable=set(), pairs=40)[0]
+    assert 0 < c.pairs < 40 and any("40 finger pairs were asked" in n for n in c.notes)
 
 
 def test_auto_design_abort_stops_at_once(cfg):
@@ -367,7 +382,7 @@ def test_auto_design_bond_pad_count_is_a_limit_and_impossible_flakes_are_said_at
         al.auto_design(spec, cfg, flow, pairs=40)
     spec.layer("MBN").outline = [[-6.0, -6.0], [6.0, -6.0], [6.0, 6.0], [-6.0, 6.0]]   # far too small for the device
     t = time.time()
-    with pytest.raises(ValueError, match="cannot hold"):
+    with pytest.raises(ValueError, match="is too small"):
         al.auto_design(spec, cfg, flow, pairs=4)
     assert time.time() - t < 60
 

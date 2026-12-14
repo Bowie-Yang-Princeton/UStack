@@ -56,9 +56,13 @@ class DebrisDialog(Dialog):
         bar.addSpacing(10)
         bar.addWidget(label("Kind", "muted"))
         self.kind_combo = ComboBox()
-        for k in debris.KINDS:
-            self.kind_combo.addItem(debris.KIND_NAMES[k], k)
-        self.kind_combo.setMinimumWidth(150)
+        for k in debris.KINDS:                          # a stray flake with its material (user, 2026-11-24)
+            if k == "flake":
+                for m in ef.FLAKE_MATERIALS:
+                    self.kind_combo.addItem(f"{debris.KIND_NAMES[k]}: {ef.MATERIAL_NAMES[m]}", f"flake:{m}")
+            else:
+                self.kind_combo.addItem(debris.KIND_NAMES[k], k)
+        self.kind_combo.setMinimumWidth(170)
         self.kind_combo.activated.connect(lambda _i: self._kind_changed())
         bar.addWidget(self.kind_combo)
         self.delete_btn = button("Delete", self.delete_selected, None, "Remove the selected feature (it is not one)")
@@ -115,7 +119,7 @@ class DebrisDialog(Dialog):
 
     # ------------------------------------------------------------------ drawing
     def redraw(self, fit: bool = False) -> None:
-        from .ebl_flow_panel import DEBRIS_COLORS
+        from .ebl_flow_panel import debris_color
         c, st, spec = self.canvas, self.step, self.app.spec
         active = c.active_poly
         c.clear_all()
@@ -127,7 +131,7 @@ class DebrisDialog(Dialog):
             if polys:
                 c.add_overlay_polys(polys, layer_color(layer, self.app.config), 0.02, z=30, width=0.6)
         for i, d in enumerate(st.debris):
-            c.set_polygon(f"d:{i}", [tuple(q) for q in d["polygon"]], DEBRIS_COLORS.get(d.get("kind"), "#90a4ae"), True, 80, 0.12,
+            c.set_polygon(f"d:{i}", [tuple(q) for q in d["polygon"]], debris_color(d), True, 80, 0.12,
                           width=1.6)
         if active in c.polys:
             c.set_active_polygon(active)
@@ -145,7 +149,23 @@ class DebrisDialog(Dialog):
                 c.fit()
 
     # ------------------------------------------------------------------ edits (each one also a training example)
+    @staticmethod
+    def _set_kind(d: dict, choice: str) -> None:
+        """Kind box choice ("flake:hbn", "bubble", …) → the feature's kind (and material, set by hand)."""
+        kind, _, mat = choice.partition(":")
+        d["kind"] = kind
+        if kind == "flake":
+            d["material"], d["material_how"], d["material_sure"] = mat or "other", "hand", True
+            d["material_text"] = f"{ef.MATERIAL_NAMES.get(mat, mat)} (set by hand)"
+        else:
+            for k in ("material", "material_how", "material_sure", "material_text"):
+                d.pop(k, None)
+
     def _learn(self, d: dict, kind: str) -> None:
+        if kind == "flake" and d.get("material_how") == "hand" and d.get("colour"):   # a material set by hand: an example
+            from .. import thickness                                                   # for the colour model too
+            thickness.save_material_example(d["colour"], d["material"], ef.objective_key(d.get("image", "")),
+                                            f"{self.app.spec.name}|{self.key}")
         feats = d.get("features")
         obj = self._image_for(d["polygon"])
         if not feats and obj:
@@ -166,7 +186,8 @@ class DebrisDialog(Dialog):
     def _selected(self, key: str) -> None:
         i = self._index(key)
         if i is not None:
-            self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(self.step.debris[i].get("kind"))))
+            from .ebl_flow_panel import debris_style
+            self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(debris_style(self.step.debris[i]))))
 
     def _chosen(self) -> list[int]:
         """The features chosen: a box selection, else the one clicked (indices, last first)."""
@@ -174,13 +195,15 @@ class DebrisDialog(Dialog):
         return sorted((i for i in (self._index(k) for k in keys) if i is not None), reverse=True)
 
     def _kind_changed(self) -> None:
-        kind = self.kind_combo.currentData()
+        from .ebl_flow_panel import debris_style
+        choice = self.kind_combo.currentData()
         changed = False
         for i in self._chosen():                        # every chosen one takes the kind
             d = self.step.debris[i]
-            if d.get("kind") != kind:
-                d["kind"], d["how"] = kind, "edited"
-                self._learn(d, kind)
+            if debris_style(d) != choice:
+                self._set_kind(d, choice)
+                d["how"] = "edited"
+                self._learn(d, d["kind"])
                 changed = True
         if changed:
             self._commit()
@@ -195,11 +218,10 @@ class DebrisDialog(Dialog):
 
     def _drawn(self, pts: list) -> None:
         if len(pts) >= 3:
-            kind = self.kind_combo.currentData()
-            d = {"kind": kind, "polygon": [[float(x), float(y)] for x, y in pts], "score": 1.0, "how": "drawn",
-                 "image": self._image_for(pts) or ""}
+            d = {"polygon": [[float(x), float(y)] for x, y in pts], "score": 1.0, "how": "drawn", "image": self._image_for(pts) or ""}
+            self._set_kind(d, self.kind_combo.currentData())
             self.step.debris.append(d)
-            self._learn(d, kind)
+            self._learn(d, d["kind"])
             self._commit()
             self.canvas.set_active_polygon(f"d:{len(self.step.debris) - 1}")
         self.tools["pointer"].setChecked(True)

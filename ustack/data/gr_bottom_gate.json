@@ -1,0 +1,49 @@
+{
+ "name": "MATTG batch 2 bottom gate",
+ "polygons": [
+  [
+   [
+    -120.0,
+    -4.0
+   ],
+   [
+    -120.0,
+    4.0
+   ],
+   [
+    0.0,
+    4.0
+   ],
+   [
+    0.0,
+    2.5
+   ],
+   [
+    50.0,
+    2.5
+   ],
+   [
+    50.0,
+    -2.5
+   ],
+   [
+    0.0,
+    -2.5
+   ],
+   [
+    0.0,
+    -4.0
+   ]
+  ]
+ ],
+ "contact_end": [
+  -120.0,
+  0.0
+ ],
+ "contact_dir": [
+  -1.0,
+  0.0
+ ],
+ "source": "layer 2 of the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds, Gr device training) \u2014 identical in all four files; relative to the bond-pad site centre; written by tools/learn_graphene_designs.py",
+ "status": "pending"
+}

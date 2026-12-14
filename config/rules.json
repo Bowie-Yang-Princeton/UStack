@@ -60,7 +60,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -68,7 +68,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Contacts",
-        "quote": "Keep 0.4 um between contacts."
+        "quote": "Keep 0.4 um between contacts.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.arm_spacing_min_um": {
@@ -76,7 +77,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene"
       ],
@@ -84,7 +85,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Device etch neg",
-        "quote": "Distance between graphene contact arms > 0.3 um."
+        "quote": "Distance between graphene contact arms > 0.3 um.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.corner_radius_min_um": {
@@ -92,7 +94,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "warning",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -100,7 +102,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Device etch neg",
-        "quote": "Round corners (radius > 0.05 um) to avoid PMMA cracks."
+        "quote": "Round corners (radius > 0.05 um) to avoid PMMA cracks.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.contact_to_graphite_gate_min_um": {
@@ -108,7 +111,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -117,7 +120,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Design DRC (Liqiao)",
-        "quote": "Contact - BG distance > 0.7 um (same for distance from graphite TG/BG)"
+        "quote": "Contact - BG distance > 0.7 um (same for distance from graphite TG/BG)",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.device_etch_beyond_bg_um": {
@@ -125,7 +129,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -134,7 +138,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Device etch neg",
-        "quote": "Extend ~1.5 um beyond BG for 1D contacts (otherwise 1D contacts will short BG to graphene)"
+        "quote": "Extend ~1.5 um beyond BG for 1D contacts (otherwise 1D contacts will short BG to graphene)",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.metal_tg_width_min_um": {
@@ -142,7 +147,7 @@
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -150,7 +155,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Design DRC (Liqiao)",
-        "quote": "Metal TG > 0.4 um wide"
+        "quote": "Metal TG > 0.4 um wide",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.defect_clearance_um": {
@@ -190,7 +196,7 @@
       "unit": "um",
       "kind": "info",
       "severity": "info",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -198,7 +204,8 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Comments",
-        "quote": "800x800 um alignment region is good for all practical reasons."
+        "quote": "800x800 um alignment region is good for all practical reasons.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "ebl.etch_mask_overhang_um": {
@@ -359,7 +366,7 @@
       "value": true,
       "kind": "bool",
       "severity": "warning",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene"
       ],
@@ -367,14 +374,15 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Flake DRC",
-        "quote": "Bottom BN should be larger than the back gate in 3 directions and the BG should stick out on the 4th direction"
+        "quote": "Bottom BN should be larger than the back gate in 3 directions and the BG should stick out on the 4th direction",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.graphene_bg_overlap_needs_bottom_bn": {
       "value": true,
       "kind": "bool",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -383,14 +391,15 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "More DRC",
-        "quote": "Any overlap between graphene and BG requires bottom BN there."
+        "quote": "Any overlap between graphene and BG requires bottom BN there.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.graphene_tg_overlap_needs_top_bn": {
       "value": true,
       "kind": "bool",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -399,14 +408,15 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "More DRC",
-        "quote": "Any overlap between graphene and TG requires top BN there."
+        "quote": "Any overlap between graphene and TG requires top BN there.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.tg_extends_beyond_graphene": {
       "value": true,
       "kind": "bool",
       "severity": "warning",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene"
       ],
@@ -414,14 +424,15 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Top gates",
-        "quote": "TGs should extend outside graphene to avoid shorting of TG to graphene by the TG contact arm"
+        "quote": "TGs should extend outside graphene to avoid shorting of TG to graphene by the TG contact arm",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.contacts_outside_bg_for_1d": {
       "value": true,
       "kind": "bool",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -430,14 +441,15 @@
       "source": {
         "doc": "Design - Autocad DRC.docx",
         "section": "Draw Contacts",
-        "quote": "1D contacts should be outside BG."
+        "quote": "1D contacts should be outside BG.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.contact_metal_thicker_than_stack": {
       "value": true,
       "kind": "bool",
       "severity": "error",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -446,14 +458,15 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "Graphene Devices - New, Contacts",
-        "quote": "Cr/Au: 5nm/~60nm (thicker than BN/Gr/BN)"
+        "quote": "Cr/Au: 5nm/~60nm (thicker than BN/Gr/BN)",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "gr.board_etch_windows": {
       "value": true,
       "kind": "bool",
       "severity": "warning",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -462,21 +475,23 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "Graphene Devices - Nov 2025, Board Etch",
-        "quote": "Protect two windows for a top-BN-only region."
+        "quote": "Protect two windows for a top-BN-only region.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "mak.tg_smaller_than_bg": {
       "value": true,
       "kind": "bool",
       "severity": "warning",
-      "status": "literature",
+      "status": "approved",
       "applies_to": [
         "mak_tmd"
       ],
       "description": "The top gate is smaller than the bottom gate and defines the channel; split gates deplete the BG-only regions.",
       "source": {
         "doc": "Y. Xia et al., Nature 637, 833 (2025), arXiv:2405.14784, Methods",
-        "quote": "The top gate is smaller in area and defines the device channel"
+        "quote": "The top gate is smaller in area and defines the device channel",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "etch.bn_rate_nm_per_s": {
@@ -484,7 +499,7 @@
       "unit": "nm/s",
       "kind": "info",
       "severity": "info",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -492,7 +507,8 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "MNFC Fab General Workflow",
-        "quote": "Recipe “BN – Test”, rate: ~1.5 nm / 10 s."
+        "quote": "Recipe “BN – Test”, rate: ~1.5 nm / 10 s.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "etch.graphene_rate_nm_per_s": {
@@ -500,7 +516,7 @@
       "unit": "nm/s",
       "kind": "info",
       "severity": "info",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
@@ -508,7 +524,8 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "MNFC Fab General Workflow",
-        "quote": "rate: ~2 nm / 1 s."
+        "quote": "rate: ~2 nm / 1 s.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "etch.board_overetch_nm": {
@@ -519,7 +536,7 @@
       "unit": "nm",
       "kind": "range",
       "severity": "info",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -528,7 +545,8 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "Graphene Devices - Nov 2025, Board Etch",
-        "quote": "Usually etch 5-10 nm more than the total thickness of top BN and bottom BN."
+        "quote": "Usually etch 5-10 nm more than the total thickness of top BN and bottom BN.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     },
     "etch.contact_bottom_bn_nm": {
@@ -539,7 +557,7 @@
       "unit": "nm",
       "kind": "range",
       "severity": "info",
-      "status": "pending",
+      "status": "approved",
       "applies_to": [
         "graphene",
         "rhombohedral"
@@ -548,7 +566,8 @@
       "source": {
         "doc": "Fab Manual (Sihong)",
         "section": "Graphene Devices - Nov 2025, 1D contacts",
-        "quote": "Recipe “BN – Test”, etch 5-10 nm bottom BN."
+        "quote": "Recipe “BN – Test”, etch 5-10 nm bottom BN.",
+        "approved": "Approved in UStack by user on 2026-12-09"
       }
     }
   },
@@ -629,12 +648,14 @@
         "Pt/Ti:split_gate:Ti": 5.0,
         "Pt/Ti:split_gate:Pt": 30.0,
         "Au/Cr:leads:Cr": 5.0,
-        "Au/Cr:leads:Au": 70.0
+        "Au/Cr:leads:Au": 70.0,
+        "Ti/PdAu:bottom_gate:Ti": 60.0,
+        "Ti/PdAu:bottom_gate:PdAu": 60.0
       },
       "status": "approved",
       "description": "Lab design thickness (nm) of each metal in a deposited stack, per 'material:function:metal' (e.g. 'Ti/PdAu:bottom_gate:Ti'). Used by Configure when no Fab Manual default matches. Asked for the first time it is needed.",
       "source": {
-        "doc": "Entered in UStack on 2026-11-16"
+        "doc": "Entered in UStack on 2026-12-09"
       }
     }
   }

@@ -139,6 +139,10 @@
     "EBL + RIE into a Hall bar.   [UStack Stage 2: Hall-bar etch]",
     "Cr/Au contacts to source, drain, probes and gates.   [UStack Stage 2: contacts]"
   ],
+  "ebl_steps": [
+    "stack_etch",
+    "contacts"
+  ],
   "stage2": {},
   "history": [],
   "validation": {}

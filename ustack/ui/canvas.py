@@ -21,7 +21,7 @@ from .style import PALETTE, QtCore, QtGui, QtWidgets, Signal, mix
 Qt = QtCore.Qt
 QPointF = QtCore.QPointF
 
-TOOLS = ("pointer", "pan", "wand", "draw", "move", "pick", "measure", "addpoint", "select")
+TOOLS = ("pointer", "pan", "wand", "draw", "cut", "move", "pick", "measure", "addpoint", "select")
 
 
 def image_transform(scale: float, angle_deg: float, tx: float, ty: float, mirror: bool = False) -> QtGui.QTransform:
@@ -237,8 +237,38 @@ class ScaleHandle(QtWidgets.QGraphicsRectItem):
         self.update()
 
 
+def cut_rings(points) -> list[list[tuple[float, float]]] | None:
+    """A polygon stored with its holes joined to the hull by cut lines (KLayout's ``resolved_holes``, e.g. an etch mask
+    with the arms or the kept window cut out) → its rings [hull, hole, …] without the cuts; None when it has none (no
+    vertex repeats). For drawing only (user, 2026-12-10: stray lines across the arms' tips and out of the top-gate lead
+    in Flake layout); the points themselves are kept."""
+    pts = [(float(x), float(y)) for x, y in points]
+    while len(pts) > 1 and pts[-1] == pts[0]:
+        pts.pop()
+    if len(pts) < 6 or len(set(pts)) == len(pts):
+        return None
+    from .. import geometry as geo                  # KLayout made the cut: its merge undoes it
+    rings = []
+    for poly in geo.region(pts).each_merged():
+        d = geo.DBU
+        rings.append([(q.x * d, q.y * d) for q in poly.each_point_hull()])
+        rings += [[(q.x * d, q.y * d) for q in poly.each_point_hole(i)] for i in range(poly.holes())]
+    return rings if len(rings) > 1 else None
+
+
+def rings_path(rings) -> QtGui.QPainterPath:
+    path = QtGui.QPainterPath()
+    path.setFillRule(Qt.FillRule.OddEvenFill)
+    for ring in rings:
+        if len(ring) >= 3:
+            path.addPolygon(QtGui.QPolygonF([QPointF(x, y) for x, y in ring] + [QPointF(*ring[0])]))
+            path.closeSubpath()
+    return path
+
+
 class PolygonItem(QtWidgets.QGraphicsPolygonItem):
-    """An outline the user can edit: vertex handles appear while it is the active outline."""
+    """An outline the user can edit: vertex handles appear while it is the active outline. A polygon with holes joined by
+    cut lines is painted as its rings (``cut_rings``): no line across it; the points stay as they are."""
 
     def __init__(self, key: str, points: list[tuple[float, float]], color: str, editable: bool = True, fill_alpha: float = 0.12,
                  on_change: Callable[[str, list[tuple[float, float]]], None] | None = None, width: float = 1.6, dash: bool = False):
@@ -259,11 +289,20 @@ class PolygonItem(QtWidgets.QGraphicsPolygonItem):
 
     def _refresh(self) -> None:
         self.setPolygon(QtGui.QPolygonF([QPointF(x, y) for x, y in self.points]))
+        rings = cut_rings(self.points)
+        self._rings_path = rings_path(rings) if rings else None
         sc = self.scene()
         if sc is not None and self.handles:
             for v in sc.views():
                 if hasattr(v, "place_rotate_handle"):
                     v.place_rotate_handle()
+
+    def paint(self, painter, option, widget=None):  # noqa: D401 - Qt API
+        if getattr(self, "_rings_path", None) is None:
+            return super().paint(painter, option, widget)
+        painter.setPen(self.pen())
+        painter.setBrush(self.brush())
+        painter.drawPath(self._rings_path)
 
     def set_marked(self, on: bool) -> None:
         """Part of a box selection: a heavier line (the handles stay on one outline at a time)."""
@@ -444,6 +483,7 @@ class Canvas(QtWidgets.QGraphicsView):
     pointPicked = Signal(float, float)
     wandClicked = Signal(str, float, float)          # image key, px x, px y
     polygonDrawn = Signal(list)                       # list of (x, y) µm
+    cutDrawn = Signal(list)                           # a cut line (cut tool): list of (x, y) µm, ≥ 2 points
     polygonEdited = Signal(str, list)                 # key, points
     imageMoved = Signal(str, float, float)            # key, dx, dy (µm)
     cursorMoved = Signal(float, float)
@@ -951,7 +991,11 @@ class Canvas(QtWidgets.QGraphicsView):
         for poly in polys:
             if len(poly) < 3:
                 continue
-            it = self.scene().addPolygon(QtGui.QPolygonF([QPointF(x, y) for x, y in poly]), pen, QtGui.QBrush(fill))
+            rings = cut_rings(poly)                     # holes stored with cut lines: drawn as rings, no stray line
+            if rings:
+                it = self.scene().addPath(rings_path(rings), pen, QtGui.QBrush(fill))
+            else:
+                it = self.scene().addPolygon(QtGui.QPolygonF([QPointF(x, y) for x, y in poly]), pen, QtGui.QBrush(fill))
             it.setZValue(z)
             self.overlays.append(it)
 
@@ -1024,7 +1068,7 @@ class Canvas(QtWidgets.QGraphicsView):
         self._end_band()
         self.tool = tool
         self._cancel_draft()
-        cursor = {"measure": Qt.CursorShape.CrossCursor, "pan": Qt.CursorShape.OpenHandCursor, "wand": Qt.CursorShape.CrossCursor, "draw": Qt.CursorShape.CrossCursor,
+        cursor = {"measure": Qt.CursorShape.CrossCursor, "pan": Qt.CursorShape.OpenHandCursor, "wand": Qt.CursorShape.CrossCursor, "draw": Qt.CursorShape.CrossCursor, "cut": Qt.CursorShape.CrossCursor,
                   "move": Qt.CursorShape.SizeAllCursor, "pick": Qt.CursorShape.CrossCursor,
                   "addpoint": Qt.CursorShape.CrossCursor, "select": Qt.CursorShape.CrossCursor}.get(tool, Qt.CursorShape.ArrowCursor)
         self.viewport().setCursor(cursor)
@@ -1138,6 +1182,12 @@ class Canvas(QtWidgets.QGraphicsView):
             self._draft_item.setPath(path)
 
     def finish_draft(self) -> None:
+        if self.tool == "cut":
+            pts = [p for i, p in enumerate(self._draft) if i == 0 or p != self._draft[i - 1]]
+            self._cancel_draft()
+            if len(pts) >= 2:
+                self.cutDrawn.emit(pts)
+            return
         if len(self._draft) >= 3:
             pts = list(self._draft)
             self._cancel_draft()
@@ -1224,7 +1274,7 @@ class Canvas(QtWidgets.QGraphicsView):
             self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
             return
         if e.button() != Qt.MouseButton.LeftButton:
-            if self.tool == "draw":
+            if self.tool in ("draw", "cut"):
                 self._cancel_draft()
             return super().mousePressEvent(e)
         if self.tool == "pick":
@@ -1239,7 +1289,7 @@ class Canvas(QtWidgets.QGraphicsView):
                 px, py = self.images[key].scene_to_px(pos)
                 self.wandClicked.emit(key, px, py)
             return
-        if self.tool == "draw":
+        if self.tool in ("draw", "cut"):
             self._draft.append((pos.x(), pos.y()))
             self._update_draft()
             return
@@ -1345,7 +1395,7 @@ class Canvas(QtWidgets.QGraphicsView):
         if self.tool == "pointer" and self.drag_pans and self.active_poly in self.polys:
             self._pan = None
             self.set_tool(self.tool)
-        if self.tool == "draw":
+        if self.tool in ("draw", "cut"):
             self.finish_draft()
             return
         if self.tool == "pointer" and self.active_poly in self.polys:
@@ -1386,7 +1436,7 @@ class Canvas(QtWidgets.QGraphicsView):
             self.horizontalScrollBar().setValue(self.horizontalScrollBar().value() - d.x())
             self.verticalScrollBar().setValue(self.verticalScrollBar().value() - d.y())
             return
-        if self.tool == "draw" and self._draft:
+        if self.tool in ("draw", "cut") and self._draft:
             self._update_draft(pos)
         if self.tool == "measure" and self._ruler_start is not None and not self._ruler_done:
             self._draw_ruler(self._ruler_start, pos)
@@ -1487,7 +1537,7 @@ class Canvas(QtWidgets.QGraphicsView):
         if e.matches(QtGui.QKeySequence.StandardKey.SelectAll) and self.active_poly in self.polys and self.tool in ("pointer", "select"):
             self.select_all_vertices()
             return
-        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.tool == "draw":
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.tool in ("draw", "cut"):
             self.finish_draft()
             return
         if e.key() == Qt.Key.Key_Escape:

@@ -512,6 +512,7 @@ _SVG = {
     "chevronUp": "<path d='M5 12l5-5 5 5'/>",
     "info": "<circle cx='10' cy='10' r='7.25'/><path d='M10 9v5'/><circle cx='10' cy='6.4' r='0.9' fill='{c}' stroke='none'/>",
     "help": "<circle cx='10' cy='10' r='7.25'/><path d='M7.9 7.9a2.15 2.15 0 1 1 3.1 1.95c-.6.3-1 .8-1 1.45v.6'/><circle cx='10' cy='13.9' r='0.9' fill='{c}' stroke='none'/>",
+    "scissors": "<circle cx='5.6' cy='14.4' r='2.4'/><circle cx='14.4' cy='14.4' r='2.4'/><path d='M7.3 12.7L15 3.5M12.7 12.7L5 3.5'/>",
     "sidebarLeft": "<rect x='3' y='4' width='14' height='12' rx='1.8'/><path d='M7.5 4v12'/>",
     "sidebarRight": "<rect x='3' y='4' width='14' height='12' rx='1.8'/><path d='M12.5 4v12'/>",
     "sidebarBottom": "<rect x='3' y='4' width='14' height='12' rx='1.8'/><path d='M3 11.5h14'/>",
@@ -983,9 +984,11 @@ def setup_application(app: QtWidgets.QApplication) -> None:
     font.setStyleStrategy(QtGui.QFont.StyleStrategy.PreferAntialias)
     app.setFont(font)
     QtWidgets.QToolTip.setFont(font)  # Windows gives tooltips its own 9 pt system font otherwise
-    install_app_filter(_PopupCorners(app))
-    install_app_filter(_FocusGuard(app))
-    install_app_filter(_ScrollBarReveal(app))
+    if getattr(app, "_ustack_filters", False) is not True:   # once per application (UStack edit: the tests call this
+        app._ustack_filters = True                            # per window, and every call stacked three more filters)
+        install_app_filter(_PopupCorners(app))
+        install_app_filter(_FocusGuard(app))
+        install_app_filter(_ScrollBarReveal(app))
     THEME.dark = THEME.saved_dark()
     THEME.apply()
 

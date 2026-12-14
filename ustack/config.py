@@ -19,11 +19,16 @@ from __future__ import annotations
 import csv
 import datetime as _dt
 import json
+import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
 from . import paths
+
+#: A rule id / preset key ("ebl.contact_width_min_um") or a prefixed key ("layer:electrodes") in a message.
+_REF_RE = re.compile(r"\b(?:(?:rule|preset|layer|material):[A-Za-z0-9_.]+|[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)")
 
 STATUSES = ("approved", "pending", "literature", "missing")
 
@@ -37,9 +42,19 @@ FAMILY_TAGS: dict[str, set[str]] = {
 }
 
 
+#: Presets that may be ignored for one auto-design session: margins, clearances, gaps, the misalignment, minimums.
+_IGNORABLE_PRESET = re.compile(r"(margin|clearance|gap|shift|_min|spacing)")
+
 #: Design presets: the program's choices for Configure's relations (status ``program``, editable in
 #: the Presets dialog) and the microscope field of view stated by the user. config/presets.json
 #: overrides these; a file without an entry falls back to the value here.
+#: Design requirements the auto design holds that are not lab values but may be dropped for one session (user,
+#: 2026-11-30: a top gate too small for the twisted region — ignoring the misalignment did not help). Only those whose
+#: loss makes a worse device, not one that shorts.
+DESIGN_REQUIREMENTS: dict[str, str] = {
+    "req:tg_covers_twisted": "the top gate covers the whole twisted region",
+}
+
 PRESET_DEFAULTS: dict[str, dict] = {
     "hall_bar.width_per_arm": {
         "value": 3.0, "unit": "×", "group": "Hall bar", "label": "Channel width W / arm width",
@@ -197,6 +212,122 @@ PRESET_DEFAULTS: dict[str, dict] = {
         "value": 95.13, "unit": "µm", "group": "Microscope", "label": "100x image height", "status": "approved",
         "source": "stated by the user on 2026-11-16",
         "description": "Field of view of a 100x image (height)."},
+    # thickness from colour (user, 2026-11-24): ustack/optics.py, fitted by tools/thickness_training.py
+    "optics.sio2_thickness_nm": {
+        "value": 285.0, "unit": "nm", "group": "Optics (flake thickness)", "label": "Oxide on the chips (SiO2 on Si)",
+        "status": "approved", "source": "stated by the user on 2026-11-24 (285 nm SiO2 on Si, the usual purple chips)",
+        "description": "Thermal oxide under the flakes; the colour of a flake on it gives its thickness (Check thickness) and "
+                       "tells graphite from hBN (stray flakes)."},
+    **{f"optics.na_{m}x": {
+        "value": None, "unit": "", "group": "Optics (flake thickness)", "label": f"Numerical aperture of the {m}x objective",
+        "status": "missing", "source": "asked from the user (printed on the objective)",
+        "description": f"NA of the {m}x objective (printed on it, e.g. 0.80 for a 50x). The light comes in over a cone up to "
+                       "this angle (× the illumination fill), which shifts the colours a little."} for m in (5, 10, 20, 50, 100)},
+    "optics.illumination_fill": {
+        "value": 0.85, "unit": "×", "group": "Optics (flake thickness)", "label": "Illumination fill (effective NA / objective NA)",
+        "status": "pending",
+        "source": "fitted on the lab's batch-1 flake images with the lab's 100x NA (tools/thickness_training.py, 2026-11-25)",
+        "description": "The light reaching the sample comes over a cone narrower than the objective's NA (the illumination "
+                       "aperture): effective NA = this × the objective's NA."},
+    "optics.camera_lightness_gain": {
+        "value": 1.25, "unit": "×", "group": "Optics (flake thickness)", "label": "Camera: lightness gain", "status": "pending",
+        "source": "fitted on the lab's batch-1 flake images (tools/thickness_training.py, docs/thickness_training.md)",
+        "description": "The camera's lightness response relative to the substrate (its contrast setting)."},
+    "optics.camera_chroma_gain": {
+        "value": 1.55, "unit": "×", "group": "Optics (flake thickness)", "label": "Camera: colour gain", "status": "pending",
+        "source": "fitted on the lab's batch-1 flake images (tools/thickness_training.py, docs/thickness_training.md)",
+        "description": "How much the camera boosts colour differences from the (white-balanced, grey) substrate."},
+    "optics.camera_hue_deg": {
+        "value": 2.0, "unit": "°", "group": "Optics (flake thickness)", "label": "Camera: hue turn", "status": "pending",
+        "source": "fitted on the lab's batch-1 flake images (tools/thickness_training.py, docs/thickness_training.md)",
+        "description": "Turn of the colour differences in the a*b* plane by the camera's colour processing."},
+    # Hall-bar fingers bending round bubbles (user, 2026-11-24)
+    "fingers.max_bend_deg": {
+        "value": 20.0, "unit": "°", "group": "Finger array", "label": "Largest finger bend round a bubble", "status": "program",
+        "source": "UStack program default",
+        "description": "A finger that meets a bubble or crack on the bottom hBN bends round it (its neighbours move aside too) "
+                       "by at most this angle from its own direction; a bubble that needs more stops the finger before it."},
+    # graphene, metal gates, 1D Hall bar etched out of the twisted region (user, 2026-12-07; ustack/gr_hallbar.py)
+    "gr.strip_width_um": {
+        "value": 0.757, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Hall-bar arm width", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.62–0.93, median 0.757",
+        "description": 'Width of every Hall-bar arm (graphene strip kept by the Hall-bar etch).'},
+    "gr.strip_pitch_um": {
+        "value": 1.757, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Hall-bar arm pitch (centre to centre)", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.84–3.51 (bent arms included), median 1.757",
+        "description": 'Centre-to-centre distance of neighbouring arms (source, probes, drain).'},
+    "gr.serration_depth_um": {
+        "value": 0.221, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Arm-end serration depth", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: median 0.221",
+        "description": 'The contacted ends of the arms are serrated (teeth) for a longer 1D-contact edge: depth of the teeth.'},
+    "gr.serration_pitch_um": {
+        "value": 0.263, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Arm-end serration pitch", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.14–0.34, median 0.263; 3 teeth on a 0.75 µm arm",
+        "description": 'Distance between the teeth of a serrated arm end (the number of teeth = arm width / this).'},
+    "gr.tg_inside_bg_um": {
+        "value": 0.85, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Top gate inside the bottom gate by", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: smaller inset per drawing 0.62–0.95, median 0.85",
+        "description": "The top gate's band over the channel stays this far inside both bottom-gate edges."},
+    "gr.tg_overhang_um": {
+        "value": 0.186, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Top gate past the source / drain arms", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.12 / 0.25 (stacks 5, 6)",
+        "description": "The top gate's body runs this far past the outer edge of the source and drain arms."},
+    "gr.tg_width_target_um": {
+        "value": 2.63, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Channel (top gate) at least", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: top gates 2.63 / "
+                  "3.38 / 3.62 / 5.90 µm wide — the narrowest",
+        "description": "The Hall-bar fit first keeps the top gate (the channel) at least this wide, then fits as many arms as it can; "
+                       "narrower only when the twisted region allows nothing wider."},
+    "gr.tg_lead_width_um": {
+        "value": 1.188, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Top-gate lead width", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.96–2.56, median 1.19",
+        "description": 'Width of the lead that takes the top gate out of the graphene to its electrode.'},
+    "gr.tg_lead_exit_deg": {
+        "value": 67.5, "unit": "°", "group": "Graphene 1D Hall bar", "label": "Top-gate lead: angle off the bottom gate", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds): the lead's first stretch leaves the bottom gate at 68, 50, 67, 78° (stacks 1, 4, 5, 6), median 67.5",
+        "description": 'The top-gate lead leaves the end of the gate body at this angle to the bottom gate (steeply, so it is soon clear of the gate), until it is clear of the gate by the kept strip + spacing.'},
+    "gr.tg_lead_diverge_deg": {
+        "value": 8.5, "unit": "°", "group": "Graphene 1D Hall bar", "label": "Top-gate lead: angle away from the bottom gate after it", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds): after the first stretch the lead keeps turning away from the bottom gate at 26, 9.6, 4–13, 6–8° (stacks 1, 4, 5, 6), median 8.5",
+        "description": 'After its steep first stretch the top-gate lead runs on at this angle away from the bottom gate (never parallel to it), until it is out of the graphene.'},
+    "gr.kept_around_tg_lead_um": {
+        "value": 1.667, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Kept stack round the top-gate lead", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.85–1.80 (stacks 1, 4, 5), median 1.67",
+        "description": 'The board etch keeps the stack this far round the top-gate lead (each side), up to where the lead leaves the graphene: the lead never climbs a graphene edge.'},
+    "gr.hb_square_margin_um": {
+        "value": 0.724, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Hall-bar etch square past the arms", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.47–1.62, median 0.72",
+        "description": 'The Hall-bar etch exposes a square this far past the arms and the top gate (its closest side).'},
+    "gr.square_beyond_kept_um": {
+        "value": 0.429, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Hall-bar square past the kept region", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0–0.47 (stacks 1, 4, 5), median 0.43",
+        "description": "The board etch keeps the Hall-bar square shrunk by this, so the Hall-bar etch reaches past the board etch's edge (no graphene sliver left at the edge)."},
+    "gr.contact_width_um": {
+        "value": 1.09, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Electrode width over an arm end", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 1.04–1.19 (half-way along the overlap), median 1.09",
+        "description": "Width of the electrode where it lands on an arm's end (it wraps the serrated end; ebl.contact_overlap_um along the arm)."},
+    "gr.electrode_width_um": {
+        "value": 0.925, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Electrode width (graphene contacts)", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 0.79–1.02 µm 2 µm out "
+                  "from the arm ends (median per drawing 0.94 / 1.02 / 0.79 / 0.91)",
+        "description": "Width of the electrodes from the arm ends and the gates to the bond pads (the lab's are about this wide near the "
+                       "device and widen further out; UStack keeps one width)."},
+    "gr.tg_contact_overlap_um": {
+        "value": 3.883, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Electrode along the top-gate lead", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 1.30 (stack 5) / 6.46 (stack 1); stacks 4, 6 have none",
+        "description": "The top gate's electrode runs this far back along the end of its lead."},
+    "gr.bg_contact_overlap_um": {
+        "value": 9.842, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Electrode along the bottom gate's end", "status": "pending",
+        "source": "measured in the lab's MATTG batch 2 drawings (stack_1/4/5/6.gds), docs/mattg_design_report.md: 9.27–11.70 (stacks 1, 5, 6)",
+        "description": "The bottom gate's electrode runs this far along its wide end."},
+    "gr.twisted_margin_um": {
+        "value": None, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Hall bar inside the twisted region by", "status": "missing",
+        "source": "asked from the user (not in the lab's drawings: no graphene outlines)",
+        "description": 'The arms and the top gate (the channel) stay this far inside the twisted region: the Hall bar is etched out of the twisted region only (user, 2026-12-07).'},
+    "gr.tg_exit_clearance_um": {
+        "value": None, "unit": "µm", "group": "Graphene 1D Hall bar", "label": "Top-gate lead out of the graphene by", "status": "missing",
+        "source": "asked from the user (not in the lab's drawings: no graphene outlines)",
+        "description": 'Where the top-gate lead leaves the kept stack, it (and the kept strip round it) is this far outside every graphene flake, so neither the lead nor its electrode touches a graphene edge.'},
 }
 
 #: Objectives with images (the field of view scales as 100 / magnification).
@@ -444,6 +575,88 @@ class LabConfig:
         if missing:
             raise MissingValues(missing)
         return [self.rules[r].value for r in rids]
+
+    # ------------------------------------------------------------------ rules ignored for one auto-design session
+    def ignorable(self, key: str) -> bool:
+        """Whether a lab value can be ignored for one auto-design session (user, 2026-11-24): a rule (any numeric limit or
+        yes / no), or a preset that is a margin / clearance / gap / misalignment / minimum — set to none, not a size."""
+        kind, _, name = key.partition(":")
+        if kind == "req":
+            return key in DESIGN_REQUIREMENTS
+        if kind == "rule":
+            r = self.rules.get(name)
+            return r is not None and r.kind in ("min", "max", "bool", "range")
+        if kind == "preset":
+            e = self.presets.get(name) or {}
+            return e.get("unit") in ("µm", "nm") and bool(_IGNORABLE_PRESET.search(name))
+        return False
+
+    def session_copy(self, ignored: Iterable[str]) -> "LabConfig":
+        """A copy of the configuration with the ``ignored`` lab values ("rule:<id>", "preset:<key>") switched off, for one
+        auto-design session (user, 2026-11-24): a rule applies nowhere (validation skips it) and its limit is no limit (a
+        length — margin, clearance, misalignment — 0, another minimum 0, another maximum unbounded, a yes / no off); a
+        margin / clearance preset is 0. A rule that is itself a requirement is thereby dropped completely (e.g.
+        ``xu.middle_hbn_edge_margin_um``: the auto design no longer asks the middle hBN to hold the TMD); a margin of a
+        physical requirement (metal on its insulator, off other conductors) is none, the requirement kept (user question,
+        2026-11-25). A design requirement ("req:…", :data:`DESIGN_REQUIREMENTS`) is only listed in ``session_ignored``;
+        the auto design drops it. The copy cannot be saved — the Rules window and config/ never see it."""
+        import copy as _copy
+        cp = _copy.deepcopy(self)
+        done = []
+        for key in ignored:
+            if not self.ignorable(key):
+                continue
+            kind, _, name = key.partition(":")
+            if kind == "req":                              # a design requirement: the auto design reads session_ignored
+                pass
+            elif kind == "rule":
+                r = cp.rules[name]
+                r.applies_to = []
+                if r.unit in ("um", "µm") and r.kind in ("min", "max"):
+                    r.value = 0.0                          # a margin / clearance / misalignment: none
+                else:
+                    r.value = {"min": 0.0, "max": math.inf, "bool": False, "range": None}.get(r.kind, r.value)
+                r.status = "approved" if r.value is not None else r.status
+            else:
+                cp.presets[name] = dict(cp.presets[name], value=0.0, status="approved")
+            done.append(key)
+        cp.session_ignored = tuple(done)
+        cp.save = cp.save_presets = lambda *a, **k: None          # never written to config/
+        return cp
+
+    def rule_refs(self, text: str = "", extra: Iterable[str | None] = ()) -> list[str]:
+        """The lab values an error message is about (user, 2026-11-22: every error links to its rule): the keys in
+        ``extra`` (a rule id, "rule:<id>", "preset:<key>", "layer:<purpose>", "material:<id>") and every rule id / preset key
+        / "layer:<purpose>" named in ``text``, as "rule:" / "preset:" / "layer:" / "material:" keys, in order, once each."""
+        out: list[str] = []
+
+        def add(k: str | None) -> None:
+            k = self.ref_key(k)
+            if k and k not in out:
+                out.append(k)
+        for k in extra or ():
+            add(k)
+        for m in _REF_RE.finditer(text or ""):
+            add(m.group(0))
+        return out
+
+    def ref_key(self, key: str | None) -> str | None:
+        """A reference as a "kind:name" key known to this configuration (None when it is not one)."""
+        if not key:
+            return None
+        kind, sep, name = str(key).partition(":")
+        if not sep:
+            kind, name = "", key
+        name = name.strip().rstrip(".,;)")
+        if kind in ("", "rule") and name in self.rules:
+            return f"rule:{name}"
+        if kind in ("", "preset") and name in self.presets:
+            return f"preset:{name}"
+        if kind == "layer" and name in self.layers:
+            return f"layer:{name}"
+        if kind == "material" and name in self.materials:
+            return f"material:{name}"
+        return None
 
     def value(self, rid: str, default: Any = None) -> Any:
         rule = self.rules.get(rid)

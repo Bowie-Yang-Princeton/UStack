@@ -159,6 +159,12 @@
     "Hall-bar (device) etch: arms ≥ 1.5 µm beyond the BG for 1D contacts.   [UStack Stage 2: Hall-bar etch]",
     "1D contacts: etch top BN, graphene 7-10 s, 5-10 nm of bottom BN; Cr/Au 5/~60 nm.   [UStack Stage 2: contacts]"
   ],
+  "ebl_steps": [
+    "board_etch",
+    "metal_top_gate",
+    "stack_etch",
+    "contacts"
+  ],
   "stage2": {},
   "history": [],
   "validation": {}

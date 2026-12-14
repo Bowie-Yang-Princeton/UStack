@@ -16,6 +16,7 @@ from ..config import LabConfig
 from ..model import CONTACT_SCHEMES, FAMILIES, SD_STYLES
 from ..scene3d import build_scene
 from ..validation import validate_stage1
+from .ebl_steps_editor import EBLStepsEditor
 from .stack3d import Stack3DView
 from .stack_panel import StackPanel
 from .style import Banner, ComboBox, Dialog, QtCore, QtWidgets, Splitter, button, label
@@ -87,6 +88,10 @@ class TemplateEditor(QtWidgets.QWidget):
         rl.addWidget(self.view3d, 1)
         self.summary = label("", "muted", wrap=True)
         rl.addWidget(self.summary)
+        # the template's EBL steps in process order (user, 2026-11-23): a device made from it starts with them
+        self.steps = EBLStepsEditor(self.spec, self.config)
+        self.steps.changed.connect(lambda: self.changed(False))
+        rl.addWidget(self.steps)
         split.addWidget(right)
         split.setSizes([480, 640])
         lay.addWidget(split, 1)
@@ -118,6 +123,8 @@ class TemplateEditor(QtWidgets.QWidget):
 
     def _preview(self) -> None:
         self.view3d.set_slabs(build_scene(self.spec, self.config) if self.spec.layers else [], "No layers")
+        if getattr(self, "steps", None) is not None:
+            self.steps.refresh()                         # (a layer added / removed: which metal parts have no step)
         report = validate_stage1(self.spec, self.config)
         self.summary.setText(f"{len(self.spec.layers)} layers · {report.summary()}")
 
@@ -143,7 +150,7 @@ class TemplateEditorDialog(Dialog):
         for attr in ("name", "desc", "family", "scheme", "sd", "stack", "view3d", "summary"):
             setattr(self, attr, getattr(self.editor, attr))
         self.body.addWidget(self.editor, 1)
-        self.save_btn = button("Save template", self.save, "primary")
+        self.save_btn = button("Save template", self.save_and_close, "primary")
         foot = QtWidgets.QHBoxLayout()
         foot.addStretch(1)
         foot.addWidget(button("Close", self.close))
@@ -175,6 +182,11 @@ class TemplateEditorDialog(Dialog):
         if self.parent() is not None and hasattr(self.parent(), "status"):
             self.parent().status(f"Template saved to {path}")
         return True
+
+    def save_and_close(self) -> None:
+        """Save template: saves and closes the window (user, 2026-11-22)."""
+        if self.save():
+            self.accept()
 
     def closeEvent(self, e):  # noqa: N802 - Qt API
         if self.dirty and confirm(self, "Save the template?", "Save your changes to the template before closing?", "Save"):

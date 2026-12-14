@@ -8,7 +8,7 @@ from typing import Any
 from ..config import LabConfig, MissingItem
 from .style import (Banner, Card, CheckBox, ComboBox, Dialog, PALETTE, QtCore, QtGui, QtWidgets, TabWidget, button, label,
                     scroll)
-from .widgets import NumberField, boxed_cells, buttons_row, modernize
+from .widgets import NumberField, boxed_cells, buttons_row, filter_rows, modernize, search_box
 
 Qt = QtCore.Qt
 
@@ -238,6 +238,8 @@ class PresetsDialog(Dialog):
                                    "gate, electrodes, Hall bar relations, …). Click a value box to change it; Save writes "
                                    "config/presets.json, the edited values marked approved.", "info"))
         self.table = PresetsTable(config, editable=True)
+        self.search = search_box(self.table, "Filter presets (name, group, description …)")
+        self.body.addWidget(self.search)
         self.body.addWidget(self.table, 1)
         save = button("Save", self._save, "primary", "Write config/presets.json")
         self.body.addLayout(buttons_row(save, button("Close", self._close)))
@@ -250,6 +252,7 @@ class PresetsDialog(Dialog):
             return False
         self.config.save_presets()
         self.table.fill()
+        self.search.apply()
         return True
 
     def _close(self) -> None:
@@ -288,6 +291,9 @@ class RulesDialog(Dialog):
         tabs.addTab(self.mat_table, "Materials")
         self.presets_table = PresetsTable(config)
         tabs.addTab(self.presets_table, "Configure presets")
+        self.search = search_box(self.rules_table, "Filter rules (id, description, source …)")
+        tabs.currentChanged.connect(self._search_tab)
+        self.body.addWidget(self.search)
         self.body.addWidget(tabs, 1)
         self.editing = False
         self.edit = button("Edit", self._toggle_edit, None, "Make the values editable (rules, GDS layers, presets)")
@@ -297,6 +303,42 @@ class RulesDialog(Dialog):
         self.tabs = tabs
         self.body.addLayout(buttons_row(self.edit, approve, save, QtWidgets.QWidget(), close))
         self._fill()
+        self.search.apply()
+
+    def show_rule(self, key: str) -> bool:
+        """Open on one lab value (user, 2026-11-22: an error's "Rule ›" link): "rule:<id>" / "preset:<key>" /
+        "layer:<purpose>" / "material:<id>" (or a bare rule id / preset key) — its tab shown, the filter cleared, the row
+        selected and scrolled to. False when it is not in the tables."""
+        key = self.config.ref_key(key) or str(key)
+        kind, _, name = key.partition(":")
+        tab = {"rule": 0, "layer": 1, "material": 2, "preset": 3}.get(kind)
+        if tab is None:
+            return False
+        table = self.tabs.widget(tab)
+        if kind == "preset":
+            row = self.presets_table.keys.index(name) if name in self.presets_table.keys else -1
+        else:
+            row = next((r for r in range(table.rowCount()) if table.item(r, 0) and table.item(r, 0).text() == name), -1)
+        if row < 0:
+            return False
+        self.tabs.setCurrentIndex(tab)
+        self.search.setText("")
+        self.search.apply()
+        table.clearSelection()
+        table.selectRow(row)
+        table.setCurrentCell(row, 0)
+        table.scrollToItem(table.item(row, 0), QtWidgets.QAbstractItemView.ScrollHint.PositionAtCenter)
+        self.focus_key = key
+        return True
+
+    def _search_tab(self, i: int) -> None:
+        """The search box filters the tab shown (rules, GDS layers, materials, presets)."""
+        view = self.tabs.widget(i) if hasattr(self, "tabs") else self.rules_table
+        filter_rows(self.search.view, "")                 # the tab left: every row back
+        self.search.view = view
+        self.search.setPlaceholderText({0: "Filter rules (id, description, source …)", 1: "Filter GDS layers",
+                                        2: "Filter materials", 3: "Filter presets"}.get(i, "Filter"))
+        self.search.apply()
 
     def _toggle_edit(self) -> None:
         self.editing = not self.editing
@@ -421,6 +463,7 @@ class RulesDialog(Dialog):
                 problems.append(str(exc))
         self.config.save()
         self._fill()
+        self.search.apply()
         if problems:
             QtWidgets.QMessageBox.warning(self, "Not approved", "\n".join(problems))
 
@@ -432,6 +475,7 @@ class RulesDialog(Dialog):
             return False
         self.config.save()
         self._fill()
+        self.search.apply()
         self.presets_table.fill()
         return True
 

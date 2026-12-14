@@ -1,0 +1,216 @@
+{
+  "schema": "ustack.device/1",
+  "id": "mattg_metal_gates",
+  "name": "MATTG Hall bar · metal gates, 1D contacts (Uri Lab)",
+  "family": "xia_graphene",
+  "template_id": "mattg_metal_gates",
+  "description": "The lab's own MATTG batch 2 process (user, 2026-12-07): a pre-patterned metal bottom gate on the chip, the stack (bottom hBN, three graphene layers with alternating twist, top hBN) dropped on it, then EBL steps: board etch (only a window round the device kept), metal top gate along the channel, Hall-bar etch (the arms etched out of the twisted region; the top gate protects the channel) and the 1D contacts with every electrode.",
+  "created": "2026-11-16T00:00:00",
+  "modified": "2026-11-16T00:00:00",
+  "layers_order": "bottom_to_top",
+  "layers": [
+    {
+      "uid": "S0",
+      "name": "Substrate",
+      "function": "substrate",
+      "thickness_nm": {
+        "value": 285.0,
+        "source": "material"
+      },
+      "pieces": 1,
+      "notes": "Choose 285 nm SiO2 on doped Si (usable as a global back gate) or on resistive Si.",
+      "material": ""
+    },
+    {
+      "uid": "BG",
+      "name": "Metal bottom gate (pre-patterned)",
+      "material": "Ti/PdAu",
+      "function": "bottom_gate",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Ti",
+          "thickness_nm": null
+        },
+        {
+          "metal": "PdAu",
+          "thickness_nm": null
+        }
+      ],
+      "notes": "Written on the chip before the stack is built (UStack Stage 2: Metal bottom gate = the strip of the lab's MATTG batch 2 drawings (Gr device training; docs/mattg_design_report.md)).",
+      "literature": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025: '1a. Metallic bottom gate ... Deposition: Ti/PdAu' (thicknesses not given)."
+    },
+    {
+      "uid": "BBN",
+      "name": "Bottom hBN",
+      "material": "hBN",
+      "function": "bottom_gate_dielectric",
+      "pieces": 1,
+      "role": "bottom_hbn"
+    },
+    {
+      "uid": "G1",
+      "name": "Graphene 1",
+      "material": "graphene",
+      "function": "device_layer",
+      "layer_count": {
+        "value": null,
+        "source": "",
+        "suggested": 1,
+        "suggested_source": "MATTG: monolayer"
+      },
+      "pieces": 1,
+      "role": "graphene"
+    },
+    {
+      "uid": "G2",
+      "name": "Graphene 2",
+      "material": "graphene",
+      "function": "device_layer",
+      "layer_count": {
+        "value": null,
+        "source": "",
+        "suggested": 1,
+        "suggested_source": "MATTG: monolayer"
+      },
+      "twist_deg": {
+        "value": null,
+        "source": "",
+        "suggested": 1.22,
+        "suggested_source": "the lab's MATTG batch 2 image names ('Alternating 1.22 -2.44'): confirm how the lab counts the angles"
+      },
+      "pieces": 1,
+      "role": "graphene"
+    },
+    {
+      "uid": "G3",
+      "name": "Graphene 3",
+      "material": "graphene",
+      "function": "device_layer",
+      "layer_count": {
+        "value": null,
+        "source": "",
+        "suggested": 1,
+        "suggested_source": "MATTG: monolayer"
+      },
+      "twist_deg": {
+        "value": null,
+        "source": "",
+        "suggested": -2.44,
+        "suggested_source": "the lab's MATTG batch 2 image names ('Alternating 1.22 -2.44'): confirm how the lab counts the angles"
+      },
+      "pieces": 1,
+      "role": "graphene"
+    },
+    {
+      "uid": "TBN",
+      "name": "Top hBN",
+      "material": "hBN",
+      "function": "top_gate_dielectric",
+      "pieces": 1,
+      "role": "tg_hbn"
+    },
+    {
+      "uid": "TG",
+      "name": "Metal top gate",
+      "material": "Ti/Au",
+      "function": "top_gate",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Ti",
+          "thickness_nm": {
+            "value": null,
+            "source": "",
+            "suggested": 5.0,
+            "suggested_source": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025 (pending)"
+          }
+        },
+        {
+          "metal": "Au",
+          "thickness_nm": {
+            "value": null,
+            "source": "",
+            "suggested": 30.0,
+            "suggested_source": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025 (pending)"
+          }
+        }
+      ],
+      "notes": "Along the channel over the bottom gate; it protects the graphene under it from the Hall-bar etch."
+    },
+    {
+      "uid": "CT",
+      "name": "1D edge contacts and leads",
+      "material": "Au/Cr",
+      "function": "hall_bar_contacts",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Cr",
+          "thickness_nm": {
+            "value": null,
+            "source": "",
+            "suggested": 5.0,
+            "suggested_source": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025 (pending)"
+          }
+        },
+        {
+          "metal": "Au",
+          "thickness_nm": {
+            "value": null,
+            "source": "",
+            "suggested": 60.0,
+            "suggested_source": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025 (pending)"
+          }
+        }
+      ],
+      "notes": "On the serrated arm ends (1D edge contacts), with the top- and bottom-gate electrodes and the leads to the bond pads."
+    }
+  ],
+  "pattern": "hall_bar",
+  "hall_bar": {
+    "channel_width_um": null,
+    "channel_length_um": null,
+    "n_probe_pairs": null,
+    "arm_width_um": null,
+    "arm_length_um": null,
+    "sd_extension_um": null,
+    "sd_style": "auto"
+  },
+  "contact_scheme": "edge_1d",
+  "pattern_params": {},
+  "gate_limits_V": {},
+  "requirements": [],
+  "references": [
+    {
+      "cite": "Lab: MATTG batch 2 KLayout sessions and images (Gr device training)",
+      "url": ""
+    },
+    {
+      "cite": "Fab Manual (Sihong), Graphene Devices - New / Nov 2025",
+      "url": ""
+    },
+    {
+      "cite": "Design - Autocad DRC.docx (Liqiao)",
+      "url": ""
+    }
+  ],
+  "process": [
+    "EBL + Ti/PdAu: the metal bottom gate strip on the chip.   [UStack Stage 2: Metal bottom gate]",
+    "Stack: top hBN picks up the three graphene layers (alternating twist), then the bottom hBN; drop on the bottom gate; wash.",
+    "Board etch: everything round the device but a window (the Hall-bar square and a strip under the top-gate lead) and the stray flakes the electrodes cross.   [UStack Stage 2: Board etch]",
+    "EBL + Ti/Au: the metal top gate along the channel, its lead out of the graphene.   [UStack Stage 2: Metal top gate]",
+    "Hall-bar etch: the square but the arms, down to the bottom hBN; the top gate protects the channel.   [UStack Stage 2: Hall-bar etch]",
+    "EBL + Cr/Au: 1D contacts on the serrated arm ends, the gate electrodes, leads to the bond pads.   [UStack Stage 2: Hall-bar contacts]"
+  ],
+  "ebl_steps": [
+    "metal_bottom_gate",
+    "board_etch",
+    "metal_top_gate",
+    "stack_etch",
+    "contacts"
+  ],
+  "stage2": {},
+  "history": [],
+  "validation": {}
+}

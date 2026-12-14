@@ -75,10 +75,41 @@ def wire(points: list[tuple[float, float]], width: float) -> kdb.Region:
         ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
         nx, ny = -uy * h, ux * h
         reg.insert(geo.polygon([(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny), (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)]))
-    r = h / math.cos(math.pi / 16)
-    for q in points[1:-1]:
-        reg.insert(geo.polygon([(q[0] + r * math.cos(2 * math.pi * k / 16), q[1] + r * math.sin(2 * math.pi * k / 16)) for k in range(16)]))
+    for i in range(1, len(points) - 1):
+        reg.insert(_joint(points[i - 1], points[i], points[i + 1], h))
     return reg.merged()
+
+
+def _joint(a, q, b, h: float) -> kdb.Region:
+    """The round joint at ``q`` between pieces a→q and q→b: a sector of radius ``h`` filling the outer side of the bend,
+    from one piece's corner to the other's (its ends are those corners exactly: no polygon corner sticks out past the
+    wire's sides — a 16-gon round the joint did, by a few nm, which the width / spacing checks saw as slivers)."""
+    L1, L2 = math.dist(a, q), math.dist(q, b)
+    if L1 < 1e-9 or L2 < 1e-9:
+        return kdb.Region()
+    d1 = ((q[0] - a[0]) / L1, (q[1] - a[1]) / L1)
+    d2 = ((b[0] - q[0]) / L2, (b[1] - q[1]) / L2)
+    cross = d1[0] * d2[1] - d1[1] * d2[0]
+    dot = d1[0] * d2[0] + d1[1] * d2[1]
+    if abs(cross) < 1e-9 and dot > 0:
+        return kdb.Region()                              # straight on: nothing to fill
+    side = -1.0 if cross > 0 else 1.0                    # the outer side of the bend (right of a left turn)
+    a1 = math.atan2(side * d1[0], -side * d1[1])
+    a2 = math.atan2(side * d2[0], -side * d2[1])
+    sweep = (a2 - a1 + math.pi) % (2 * math.pi) - math.pi
+    if abs(cross) < 1e-9:                                # a U-turn: half a circle on the outer side
+        sweep = math.pi * (1 if side < 0 else -1)
+    # the arc leaves each piece's corner along the piece's side (its first and last edges are tangents there), the
+    # vertices between on the circumscribed radius: the outline goes on straight out of the piece — no bump, no notch.
+    # The apex sits inside both pieces, on the inner side of the bend.
+    n = max(1, int(math.ceil(abs(sweep) / (math.pi / 16))))
+    step = sweep / n
+    R = h / math.cos(step / 2)
+    a2 = a1 + sweep
+    mids = [(q[0] + R * math.cos(a1 + (k + 0.5) * step), q[1] + R * math.sin(a1 + (k + 0.5) * step)) for k in range(n)]
+    apex = (q[0] - 0.5 * h * math.cos(a1 + sweep / 2), q[1] - 0.5 * h * math.sin(a1 + sweep / 2))
+    pts = [apex, (q[0] + h * math.cos(a1), q[1] + h * math.sin(a1))] + mids + [(q[0] + h * math.cos(a2), q[1] + h * math.sin(a2))]
+    return geo.region(pts)
 
 
 class _Grid:

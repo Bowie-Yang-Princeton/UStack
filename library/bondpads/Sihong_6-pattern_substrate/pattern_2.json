@@ -1,0 +1,31 @@
+{
+  "schema": "ustack.bondpads/1",
+  "name": "Sihong 6-pattern substrate · pattern 2 (0, 3500)",
+  "gds": "20261102Sihong6PatternSubstrate.gds",
+  "layers": {
+    "landing": [
+      1,
+      0
+    ],
+    "markers": [
+      3,
+      0
+    ],
+    "pads": [
+      4,
+      0
+    ]
+  },
+  "site": [
+    0.0,
+    3500.0
+  ],
+  "site_radius_um": 400.0,
+  "source": "library/bondpads/20261102Sihong6PatternSubstrate.gds (added by the user, 2026-11-22); layers as the lab's tWSe2 chip (1 landing square, 3 markers, 4 bond pads + fan-out)",
+  "region": [
+    -3000.0,
+    500.0,
+    3000.0,
+    6500.0
+  ]
+}

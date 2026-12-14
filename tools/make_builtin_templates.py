@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from ustack.ebl_steps import default_steps  # noqa: E402
 from ustack.model import DeviceSpec, HallBar, Layer, MetalPart, Q  # noqa: E402
 
 OUT = ROOT / "ustack" / "data" / "templates"
@@ -236,11 +237,59 @@ def ju_rhombohedral() -> DeviceSpec:
     return spec
 
 
+MATTG = "the lab's MATTG batch 2 drawings (Gr device training; docs/mattg_design_report.md)"
+MATTG_TWIST = "the lab's MATTG batch 2 image names ('Alternating 1.22 -2.44'): confirm how the lab counts the angles"
+
+
+def mattg_graphene() -> DeviceSpec:
+    spec = DeviceSpec(name="MATTG Hall bar · metal gates, 1D contacts (Uri Lab)", family="xia_graphene",
+                      template_id="mattg_metal_gates", contact_scheme="edge_1d")
+    spec.description = ("The lab's own MATTG batch 2 process (user, 2026-12-07): a pre-patterned metal bottom gate on the chip, the "
+                        "stack (bottom hBN, three graphene layers with alternating twist, top hBN) dropped on it, then EBL steps: board "
+                        "etch (only a window round the device kept), metal top gate along the channel, Hall-bar etch (the arms etched out "
+                        "of the twisted region; the top gate protects the channel) and the 1D contacts with every electrode.")
+    spec.layers = [
+        substrate(),
+        L("BG", "Metal bottom gate (pre-patterned)", "Ti/PdAu", "bottom_gate",
+          metal_parts=[MetalPart("Ti", Q()), MetalPart("PdAu", Q())],
+          literature=LAB_FAB + ": '1a. Metallic bottom gate ... Deposition: Ti/PdAu' (thicknesses not given).",
+          notes="Written on the chip before the stack is built (UStack Stage 2: Metal bottom gate = the strip of " + MATTG + ")."),
+        L("BBN", "Bottom hBN", "hBN", "bottom_gate_dielectric", role="bottom_hbn"),
+        L("G1", "Graphene 1", "graphene", "device_layer", layer_count=Q.suggest(1, "MATTG: monolayer"), role="graphene"),
+        L("G2", "Graphene 2", "graphene", "device_layer", layer_count=Q.suggest(1, "MATTG: monolayer"), role="graphene",
+          twist_deg=Q(None, "", 1.22, MATTG_TWIST)),
+        L("G3", "Graphene 3", "graphene", "device_layer", layer_count=Q.suggest(1, "MATTG: monolayer"), role="graphene",
+          twist_deg=Q(None, "", -2.44, MATTG_TWIST)),
+        L("TBN", "Top hBN", "hBN", "top_gate_dielectric", role="tg_hbn"),
+        L("TG", "Metal top gate", "Ti/Au", "top_gate",
+          metal_parts=[MetalPart("Ti", Q.suggest(5.0, LAB_FAB + " (pending)")), MetalPart("Au", Q.suggest(30.0, LAB_FAB + " (pending)"))],
+          notes="Along the channel over the bottom gate; it protects the graphene under it from the Hall-bar etch."),
+        L("CT", "1D edge contacts and leads", "Au/Cr", "hall_bar_contacts",
+          metal_parts=[MetalPart("Cr", Q.suggest(5.0, LAB_FAB + " (pending)")), MetalPart("Au", Q.suggest(60.0, LAB_FAB + " (pending)"))],
+          notes="On the serrated arm ends (1D edge contacts), with the top- and bottom-gate electrodes and the leads to the bond pads."),
+    ]
+    spec.hall_bar = hallbar()
+    spec.process = [
+        "EBL + Ti/PdAu: the metal bottom gate strip on the chip.   [UStack Stage 2: Metal bottom gate]",
+        "Stack: top hBN picks up the three graphene layers (alternating twist), then the bottom hBN; drop on the bottom gate; wash.",
+        "Board etch: everything round the device but a window (the Hall-bar square and a strip under the top-gate lead) and the "
+        "stray flakes the electrodes cross.   [UStack Stage 2: Board etch]",
+        "EBL + Ti/Au: the metal top gate along the channel, its lead out of the graphene.   [UStack Stage 2: Metal top gate]",
+        "Hall-bar etch: the square but the arms, down to the bottom hBN; the top gate protects the channel.   [UStack Stage 2: Hall-bar etch]",
+        "EBL + Cr/Au: 1D contacts on the serrated arm ends, the gate electrodes, leads to the bond pads.   [UStack Stage 2: Hall-bar contacts]",
+    ]
+    spec.references = [{"cite": "Lab: MATTG batch 2 KLayout sessions and images (Gr device training)", "url": ""},
+                       {"cite": LAB_FAB, "url": ""}, {"cite": LAB_DRC, "url": ""}]
+    return spec
+
+
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    for build in (xu_tmd, mak_tmd, xia_graphene, ju_rhombohedral):
+    for build in (xu_tmd, mak_tmd, xia_graphene, ju_rhombohedral, mattg_graphene):
         spec = build()
         spec.id = spec.template_id
+        # the template's sequence of EBL steps (user, 2026-11-23: kept in the template; a device may change it)
+        spec.ebl_steps = default_steps(spec)
         spec.created = spec.modified = "2026-11-16T00:00:00"
         data = spec.to_json()
         (OUT / f"{spec.template_id}.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

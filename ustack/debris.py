@@ -69,8 +69,12 @@ class Candidate:
     extra: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
-        return {"kind": self.kind, "polygon": [[round(x, 3), round(y, 3)] for x, y in self.polygon], "score": round(self.score, 3),
-                "how": "auto", "image": self.image, "features": {k: round(float(v), 4) for k, v in self.features.items()}}
+        out = {"kind": self.kind, "polygon": [[round(x, 3), round(y, 3)] for x, y in self.polygon], "score": round(self.score, 3),
+               "how": "auto", "image": self.image, "features": {k: round(float(v), 4) for k, v in self.features.items()}}
+        for k in ("colour", "material", "material_text"):
+            if k in self.extra:
+                out[k] = self.extra[k]
+        return out
 
 
 # ====================================================================== masks
@@ -168,8 +172,19 @@ def _features(comp: np.ndarray, de: np.ndarray, dl: np.ndarray, grad: np.ndarray
             "on_stack": 1.0 if on_stack else 0.0, "thin": thin, "area_um2": area, "length_um": b}
 
 
+def _colour(comp: np.ndarray, rgb: np.ndarray, raw: np.ndarray, bg_lab: np.ndarray) -> dict:
+    """A piece's colour for :mod:`ustack.optics` (graphite / hBN): its median RGB (inside, away from its edge when it is
+    big enough), the substrate's colour under it (the illumination fit) and the share of clipped pixels."""
+    inner = cv2.erode(comp, np.ones((3, 3), np.uint8))
+    sel = inner > 0 if inner.sum() >= 6 else comp > 0
+    from .imaging import _lab_to_rgb8
+    sub = _lab_to_rgb8(np.median(bg_lab[sel], 0))
+    return {"rgb": [int(round(v)) for v in np.median(rgb[sel], 0)], "substrate": [int(round(v)) for v in sub],
+            "saturated": round(float((raw[sel].max(1) >= 250).mean()), 3)}
+
+
 def _components(mask: np.ndarray, de, dl, grad, um_px, on_stack, f, sim, image_name, min_area, lab=None,
-                hug: np.ndarray | None = None) -> list[Candidate]:
+                hug: np.ndarray | None = None, colour: tuple | None = None) -> list[Candidate]:
     out = []
     n, labels, stats, _c = cv2.connectedComponentsWithStats(mask, connectivity=8)
     min_px = min_area / (um_px * um_px)
@@ -193,21 +208,38 @@ def _components(mask: np.ndarray, de, dl, grad, um_px, on_stack, f, sim, image_n
         if len(approx) < 3:
             continue
         poly = [tuple(map(float, q)) for q in sim.apply(approx / f)]
-        out.append(Candidate(poly, feats, image=image_name))
+        cand = Candidate(poly, feats, image=image_name)
+        if colour is not None:                           # off the stack: on the bare oxide, its colour tells its material
+            rgb, raw, bg = colour
+            cand.extra["colour"] = _colour(comp, rgb[y0:y1, x0:x1], raw[y0:y1, x0:x1], bg[y0:y1, x0:x1])
+        out.append(cand)
     return out
 
 
 def find_in_image(img: np.ndarray, sim: Similarity, known_metal: list[Poly], stack: list[Poly], region: list[Poly] | None = None,
-                  image_name: str = "", min_area_um2: float = MIN_AREA_UM2) -> list[Candidate]:
-    """Candidates (not yet classified) in one aligned image; ``region`` (chip µm) limits where to look."""
+                  image_name: str = "", min_area_um2: float = MIN_AREA_UM2, work_um: float = WORK_UM,
+                  grow_px: int | None = None, on_stack: bool = True) -> list[Candidate]:
+    """Candidates (not yet classified) in one aligned image; ``region`` (chip µm) limits where to look. ``work_um`` = the
+    finest working scale (µm/px), ``grow_px`` = how far the known metal is masked (default ≥ 8 px), ``on_stack`` = look on
+    the stack too. Pieces off the stack carry their colour (``extra["colour"]``) for the graphite / hBN model."""
     um_px0 = sim.scale
-    f = min(1.0, um_px0 / WORK_UM)
-    work = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1.0 else img
+    f = min(1.0, um_px0 / work_um)
+    if region:                                           # only the part of the image that holds the region
+        h0, w0 = img.shape[:2]
+        pts = np.concatenate([sim.inverse(np.asarray(q, float)) for q in region if len(q) >= 3])
+        x0, y0 = np.floor(np.clip(pts.min(0) - 4, 0, [w0, h0])).astype(int)
+        x1, y1 = np.ceil(np.clip(pts.max(0) + 4, 0, [w0, h0])).astype(int)
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return []
+        if x0 > 0 or y0 > 0 or x1 < w0 or y1 < h0:
+            img = img[y0:y1, x0:x1]
+            sim = _shifted(sim, x0, y0)
+    raw = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1.0 else img
     um_px = um_px0 / f
-    work = cv2.GaussianBlur(work, (3, 3), 0.7)
+    work = cv2.GaussianBlur(raw, (3, 3), 0.7)
     lab = _lab(work)
     shape = work.shape[:2]
-    gpx = max(8, int(round(KNOWN_GROW_UM / um_px)))     # ≥ 8 px: at low magnification the metal's glow and the alignment (~1–3 µm)
+    gpx = grow_px if grow_px is not None else max(8, int(round(KNOWN_GROW_UM / um_px)))   # ≥ 8 px: the metal's glow at low magnification, the alignment (~1–3 µm)
     metal = _mask(shape, sim, known_metal, f, gpx)
     stack_m = _mask(shape, sim, stack, f, 0)
     look = _mask(shape, sim, region, f, 0) if region else np.ones(shape, np.uint8)
@@ -228,9 +260,10 @@ def find_in_image(img: np.ndarray, sim: Similarity, known_metal: list[Poly], sta
     hpx = max(2, int(round(EDGE_HUG_UM / um_px)))
     for poly in _to_px(sim, stack, f):
         cv2.polylines(hug, [poly], True, 1, 2 * hpx + 1)
-    cands = _components(off, de, dl, grad, um_px, False, f, sim, image_name, min_area_um2, lab, hug)
+    cands = _components(off, de, dl, grad, um_px, False, f, sim, image_name, min_area_um2, lab, hug,
+                        colour=(work[..., ::-1].astype(float), raw, bg))
     # on the stack: difference from the local colour
-    if stack_m.any():
+    if on_stack and stack_m.any():
         k = max(3, int(round(LOCAL_UM / um_px)) | 1)
         k = min(k, 255 if k % 2 else 254)
         local = np.stack([cv2.medianBlur(np.clip(lab[..., c] + 128, 0, 255).astype(np.uint8), k).astype(np.float32) - 128
@@ -249,6 +282,15 @@ def find_in_image(img: np.ndarray, sim: Similarity, known_metal: list[Poly], sta
         on = cv2.morphologyEx(on, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
         cands += _components(on, de2, d2[..., 0], np.hypot(gx2, gy2) / 8.0, um_px, True, f, sim, image_name, min_area_um2, lab, hug)
     return cands
+
+
+def _shifted(sim: Similarity, x0: float, y0: float) -> Similarity:
+    """The same image → chip map for a crop starting at pixel (x0, y0)."""
+    import copy as _copy
+    out = _copy.copy(sim)
+    tx, ty = sim.apply([(x0, y0)])[0]
+    out.tx, out.ty = float(tx), float(ty)
+    return out
 
 
 # ====================================================================== classification

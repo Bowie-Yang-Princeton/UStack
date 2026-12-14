@@ -534,3 +534,227 @@ def help_button(title: str, text: str):
 def _show_help(b) -> None:
     import sys
     sys.modules[__name__].message(b.window(), b.help_title, b.help_text)
+
+
+def filter_rows(view, text: str) -> int:
+    """Hide the rows of a table / tree whose cells do not contain ``text`` (any column, case ignored); returns how many
+    stay shown. An empty text shows every row (user, 2026-11-22: a search box on every long list)."""
+    needle = (text or "").strip().lower()
+    shown = 0
+    if isinstance(view, QtWidgets.QTableWidget):
+        for r in range(view.rowCount()):
+            cells = [view.item(r, c) for c in range(view.columnCount())]
+            hay = " ".join((it.text() + " " + (it.toolTip() or "")) for it in cells if it is not None).lower()
+            hide = bool(needle) and needle not in hay
+            view.setRowHidden(r, hide)
+            shown += not hide
+    elif isinstance(view, QtWidgets.QTreeWidget):
+        for i in range(view.topLevelItemCount()):
+            it = view.topLevelItem(i)
+            hay = " ".join(it.text(c) + " " + (it.toolTip(c) or "") for c in range(view.columnCount())).lower()
+            hide = bool(needle) and needle not in hay
+            it.setHidden(hide)
+            shown += not hide
+    return shown
+
+
+def search_box(view, placeholder: str = "Search"):
+    """A search field filtering ``view`` (a table or a tree) as you type (``filter_rows``); re-apply with
+    ``box.apply()`` after the view is refilled."""
+    from .style import SearchField
+    box = SearchField(placeholder)
+    box.apply = lambda: filter_rows(box.view, box.text())
+    box.view = view
+    box.textChanged.connect(lambda _t: box.apply())
+    return box
+
+
+# ---------------------------------------------------------------------- links from an error to its rule
+#: (user, 2026-11-22) every error message shown comes with a link that opens the Rules window on the lab value behind it.
+REF_KIND = {"rule": "Rule", "preset": "Preset", "layer": "GDS layer", "material": "Material"}
+
+
+def rule_link_text(key: str) -> str:
+    kind, _, name = key.partition(":")
+    return f"{REF_KIND.get(kind, 'Rule')} › {name}"
+
+
+def open_rule(parent, config, key: str) -> None:
+    """The Rules window opened on ``key`` (through the main window when there is one, so the device is checked again)."""
+    w = parent
+    while w is not None:
+        if hasattr(w, "_update_rules_badge") and hasattr(w, "rules"):
+            w.rules(key)
+            return
+        w = w.parent() if hasattr(w, "parent") else None
+    from .dialogs import RulesDialog
+    dlg = RulesDialog(config, parent)
+    dlg.show_rule(key)
+    dlg.exec()
+    config.load()
+
+
+class FlowLayout(QtWidgets.QLayout):
+    """Widgets left to right, wrapping onto the next line when the row is full (its minimum width = the widest item, so a
+    long row of links never widens a column; user, 2026-12-10)."""
+
+    def __init__(self, parent=None, spacing: int = 10, line_spacing: int = 2):
+        super().__init__(parent)
+        self.items: list = []
+        self.h, self.v = spacing, line_spacing
+        self.setContentsMargins(0, 0, 0, 0)
+
+    def addItem(self, item) -> None:  # noqa: N802 (Qt API)
+        self.items.append(item)
+
+    def count(self) -> int:
+        return len(self.items)
+
+    def itemAt(self, i):  # noqa: N802
+        return self.items[i] if 0 <= i < len(self.items) else None
+
+    def takeAt(self, i):  # noqa: N802
+        return self.items.pop(i) if 0 <= i < len(self.items) else None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._place(QtCore.QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._place(rect, False)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QtCore.QSize()
+        for it in self.items:
+            size = size.expandedTo(it.minimumSize())
+        return size
+
+    def _place(self, rect, test: bool) -> int:
+        x, y, line = rect.x(), rect.y(), 0
+        for it in self.items:
+            w = it.sizeHint()
+            if x > rect.x() and x + w.width() > rect.right() + 1:
+                x, y, line = rect.x(), y + line + self.v, 0
+            if not test:
+                it.setGeometry(QtCore.QRect(QtCore.QPoint(x, y), w))
+            x += w.width() + self.h
+            line = max(line, w.height())
+        return y + line - rect.y()
+
+
+class RuleLinks(QtWidgets.QWidget):
+    """The "Rule › <id>" links under an error message, wrapping onto more lines when there are many (hidden when the
+    message names no lab value)."""
+
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        self.config = config
+        self.keys: list[str] = []
+        self.lay = FlowLayout(self)
+        sp = self.sizePolicy()
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+        self.setVisible(False)
+
+    def set_text(self, text: str = "", extra=()) -> list[str]:
+        return self.set_keys(self.config.rule_refs(text, extra) if self.config is not None else [])
+
+    def set_keys(self, keys: list[str]) -> list[str]:
+        while self.lay.count():
+            it = self.lay.takeAt(0)
+            w = it.widget()
+            if w is not None:                   # off the screen at once (deleteLater alone left them drawn, overlapping)
+                w.setParent(None)
+                w.deleteLater()
+        self.keys = list(keys)
+        for k in self.keys:
+            b = QtWidgets.QPushButton(rule_link_text(k))
+            b.setFlat(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setToolTip("Open the Rules window at this value")
+            b.setStyleSheet(f"QPushButton {{ color: {PALETTE['accent']}; border: none; background: transparent; padding: 0; "
+                            f"min-width: 0; text-align: left; }} QPushButton:hover {{ text-decoration: underline; }}")
+            b.clicked.connect(lambda _c=False, key=k: open_rule(self, self.config, key))
+            self.lay.addWidget(b)
+        self.lay.invalidate()
+        self.updateGeometry()
+        self.setVisible(bool(self.keys))
+        return self.keys
+
+
+def warn_with_rules(parent, config, title: str, text: str, rules=()) -> None:
+    """A warning box with a "Rule › …" button for every lab value it is about."""
+    box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Warning, title, text, QtWidgets.QMessageBox.StandardButton.Ok, parent)
+    keys = config.rule_refs(text, rules) if config is not None else []
+    links = {box.addButton(rule_link_text(k), QtWidgets.QMessageBox.ButtonRole.ActionRole): k for k in keys}
+    box.exec()
+    k = links.get(box.clickedButton())
+    if k:
+        open_rule(parent, config, k)
+
+
+#: Item data role of an issue row's rule keys (``IssueList``).
+RULE_ROLE = int(Qt.ItemDataRole.UserRole) + 7
+
+
+class RuleLinkDelegate(QtWidgets.QStyledItemDelegate):
+    """Draws an issue row's text and, on a line of its own below, its "Rule › …" links; a click on one opens the Rules
+    window there."""
+    LINE = 18
+
+    def __init__(self, view, config_of):
+        super().__init__(view)
+        self.view, self.config_of = view, config_of
+        view.setMouseTracking(True)
+
+    def _keys(self, index) -> list[str]:
+        return index.data(RULE_ROLE) or []
+
+    def sizeHint(self, option, index):  # noqa: N802 - Qt API
+        s = super().sizeHint(option, index)
+        return QtCore.QSize(s.width(), s.height() + (self.LINE if self._keys(index) else 0))
+
+    def _rects(self, option, index) -> list[tuple[QtCore.QRect, str]]:
+        fm = option.fontMetrics
+        x = option.rect.left() + 6
+        y = option.rect.bottom() - self.LINE + 1
+        out = []
+        for k in self._keys(index):
+            t = rule_link_text(k)
+            w = fm.horizontalAdvance(t)
+            out.append((QtCore.QRect(x, y, w, self.LINE - 2), k))
+            x += w + 14
+        return out
+
+    def paint(self, painter, option, index):
+        keys = self._keys(index)
+        if not keys:
+            return super().paint(painter, option, index)
+        top = QtWidgets.QStyleOptionViewItem(option)
+        top.rect = option.rect.adjusted(0, 0, 0, -self.LINE)
+        super().paint(painter, top, index)
+        painter.save()
+        painter.setPen(QtGui.QColor(PALETTE["accent"]))
+        for rect, k in self._rects(option, index):
+            painter.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), rule_link_text(k))
+        painter.restore()
+
+    def editorEvent(self, event, model, option, index):  # noqa: N802 - Qt API
+        kind = event.type()
+        if kind in (QtCore.QEvent.Type.MouseMove, QtCore.QEvent.Type.MouseButtonRelease):
+            pos = event.position().toPoint()
+            hit = next((k for rect, k in self._rects(option, index) if rect.contains(pos)), None)
+            self.view.viewport().setCursor(Qt.CursorShape.PointingHandCursor if hit else Qt.CursorShape.ArrowCursor)
+            if hit and kind == QtCore.QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+                open_rule(self.view, self.config_of(), hit)
+                return True
+        return super().editorEvent(event, model, option, index)

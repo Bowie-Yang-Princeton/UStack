@@ -6,7 +6,11 @@ borders. Three windows, so none is cramped:
   flake…, Clear and the image scale. The ticks choose the layers shown in the 3D stack.
 - **the image**: View opens the image alone in its own window (zoom, scale bar).
 - **the trace**: Trace flake… opens :class:`TraceDialog`, the image with its border — auto trace,
-  next candidate, the wand (click the flake), drawing by hand, dragging points.
+  next candidate, the wand (click the flake), drawing by hand, dragging points, and **Cut** (user,
+  2026-11-22): a line drawn across the border splits it; each piece goes to a layer chosen in
+  :class:`CutDialog` (e.g. both halves of one WSe2 flake → WSe2 ×2 of a twisted device, tear and stack).
+  Every layer given a piece gets a copy of the image record (same file, same scale and reference angle)
+  and its piece as border (how = "cut", kept by Trace all).
 
 Trace all traces every flake that has an image, *whole flake* mode, without a click; borders you
 traced by clicking, drew or edited are kept. The Structure tab's 3D view stacks the real borders
@@ -14,22 +18,29 @@ traced by clicking, drew or edited are kept. The Structure tab's 3D view stacks 
 
 from __future__ import annotations
 
+import copy
 import shutil
 from pathlib import Path
 
-from .. import imaging
-from ..config import OBJECTIVES
+from .. import geometry as geo
+from .. import graphene_layers as gl
+from .. import imaging, thickness
+from ..config import OBJECTIVES, MissingValues, apply_answers
+from ..model import Q
 from ..scene3d import layer_color
 from ..validation import category
 from .canvas import Canvas, image_transform
+from .dialogs import MissingValuesDialog
 from .style import (Card, CheckBox, ComboBox, Dialog, QtCore, QtGui, QtWidgets, button, clear_layout, label, scroll,
                     tool_strip_button)
-from .widgets import (CheckDelegate, NumberField, PickTree, coord_label, buttons_row, clickable_rows, help_button, modernize,
-                      open_file, row)
+from .widgets import (CheckDelegate, NumberField, PickTree, coord_label, buttons_row, clickable_rows, confirm, help_button,
+                      modernize, open_file, row)
 
 Qt = QtCore.Qt
-STATUS_TEXT = {"auto": "auto-traced", "click": "traced", "drawn": "drawn", "edited": "edited"}
-HAND_MADE = ("click", "drawn", "edited", "chip")      # chip: taken from the flake found on the chip (Stage 2)
+STATUS_TEXT = {"auto": "auto-traced", "click": "traced", "drawn": "drawn", "edited": "edited", "cut": "cut from one image"}
+HAND_MADE = ("click", "drawn", "edited", "chip", "cut")   # chip: taken from the flake found on the chip (Stage 2)
+#: Colours of the pieces of a cut (Trace flake › Cut), piece 1, 2, …
+PIECE_COLOURS = ("#2f7d4a", "#c0572b", "#6a4fb3", "#b38b00", "#1f6f8b", "#a33a6b")
 REF_ANGLE_HELP = (
     "The direction of this flake's crystal lattice, measured from the long side of the uploaded image (degrees, "
     "counter-clockwise as the image is shown; 0 = the lattice runs along the long side). Measure it for example by AFM "
@@ -59,6 +70,7 @@ class FlakeImagesPanel(QtWidgets.QWidget):
         self.current: str | None = None
         self._ctx: dict[str, tuple] = {}            # uid → (image array, TraceContext)
         self._skip: dict[str, int] = {}             # uid → candidate shown by "Next candidate"
+        self._lm: dict[str, tuple] = {}             # uid → ((image id, µm/px), graphene_layers.LayerMap)
         self._viewers = []
         self.trace_dialog: TraceDialog | None = None
         outer = QtWidgets.QVBoxLayout(self)
@@ -193,12 +205,40 @@ class FlakeImagesPanel(QtWidgets.QWidget):
             body.addLayout(buttons_row(upload, button("View", lambda: self.view(layer.uid), None, "Open the image in its own window"),
                                        button("Trace flake…", lambda: self.trace(layer.uid), "primary" if not layer.outline else None,
                                               "Open the tracing window for this flake")))
+            if thickness.is_graphene(layer):
+                body.addLayout(buttons_row(button("Find cut pieces…", lambda: self.find_cut_pieces(layer.uid), None,
+                                                  "One monolayer cut into pieces (one per graphene layer): find each piece's "
+                                                  "monolayer border — folds, thicker graphite and tears left out — and choose "
+                                                  "the layer each goes to")))
+            parts = (img.get("trace") or {}).get("parts")
+            if parts:
+                body.addWidget(label("Not monolayer: " + gl.parts_text(parts), "muted", wrap=True))
             if layer.outline:
                 xs = [p[0] for p in layer.outline]
                 ys = [p[1] for p in layer.outline]
                 body.addWidget(label(f"Border: {len(layer.outline)} points · {max(xs) - min(xs):.1f} × {max(ys) - min(ys):.1f} µm (x × y)",
                                      "muted", wrap=True))
-                body.addLayout(buttons_row(button("Clear border", lambda: self.clear(layer.uid))))
+                row_btns = [button("Clear border", lambda: self.clear(layer.uid))]
+                if thickness.is_graphene(layer):
+                    row_btns.append(button("Check thickness", lambda: self.check_thickness(layer.uid), None,
+                                           "Layer counts inside the border: monolayer, bilayer folds, thicker graphite, "
+                                           "tears (contrast to the oxide, light corrected over the field)"))
+                elif thickness.expected_material(layer):      # graphite / graphene or hBN: the colour model knows them
+                    row_btns.append(button("Check thickness", lambda: self.check_thickness(layer.uid), None,
+                                           "Thickness of this flake from its colour on the oxide, compared with its own "
+                                           "material only (graphite / graphene in layers, hBN in nm; thin-film optics "
+                                           "fitted to the lab's camera)"))
+                body.addLayout(buttons_row(*row_btns))
+                chk = img.get("thickness")
+                if chk:
+                    body.addWidget(label(f"Thickness ({chk.get('objective') or '?'} image, {chk.get('date', '')}): "
+                                         f"{chk.get('summary', '')}", "muted", wrap=True))
+                    t, n = thickness.thickness_value(chk)
+                    if t is not None:
+                        what = f"{n} layers" if n else f"{t:.0f} nm"
+                        body.addLayout(buttons_row(button(f"Use {what} as the layer's thickness",
+                                                          lambda: self.use_thickness(layer.uid), None,
+                                                          "Write it into the layer (Stack tab), marked as measured")))
             scale = NumberField(img.get("um_per_px"), "µm/px", 88, 6)
             scale.valueEdited.connect(lambda v: self._image_param(layer.uid, "um_per_px", v))
             body.addLayout(row("Scale", scale, label("µm / px", "muted"), width=124))
@@ -348,6 +388,7 @@ class FlakeImagesPanel(QtWidgets.QWidget):
         if spec is None:
             return
         done, kept, failed = [], [], []
+        given: set = set()                       # graphene layers given a cut piece of another layer's image
         flakes = [l for l in spec.layers if is_flake(self.app.config, l) and (l.image or {}).get("path")]
         if not flakes:
             self.app.status("No flake has an image yet: Upload all… first.")
@@ -355,12 +396,20 @@ class FlakeImagesPanel(QtWidgets.QWidget):
         QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             for layer in flakes:
+                if layer.uid in given:
+                    continue
                 if layer.outline and ((layer.image or {}).get("trace") or {}).get("how") in HAND_MADE:
                     kept.append(layer.label)
                     continue
                 if self.app.layer_image(layer.uid) is None:
                     failed.append(f"{layer.label} (image file not found)")
                     continue
+                if thickness.is_graphene(layer):
+                    got = self._trace_graphene(layer.uid)
+                    if got:
+                        done += got
+                        given |= {l.uid for l in spec.layers if l.label in got}
+                        continue
                 ok = self.auto_trace(layer.uid, mode="flake", refresh=False)
                 (done if ok else failed).append(layer.label)
                 QtWidgets.QApplication.processEvents()
@@ -398,10 +447,13 @@ class FlakeImagesPanel(QtWidgets.QWidget):
 
     def _set_outline(self, layer, pts, how: str, mode: str | None = None, seed=None) -> None:
         img = layer.image or {}
-        if how in ("auto", "click") and not img.get("placed"):
+        if how in ("auto", "click", "cut") and not img.get("placed"):
             # stack the flakes on the design origin until they are placed in the Flake layout tab
-            cx = sum(p[0] for p in pts) / len(pts)
-            cy = sum(p[1] for p in pts) / len(pts)
+            if how == "cut":                     # a cut piece has the old border's points on one side only
+                cx, cy = geo.centroid(pts)
+            else:
+                cx = sum(p[0] for p in pts) / len(pts)
+                cy = sum(p[1] for p in pts) / len(pts)
             pts = [[x - cx, y - cy] for x, y in pts]
             img["x"] = img.get("x", 0.0) - cx
             img["y"] = img.get("y", 0.0) - cy
@@ -462,6 +514,183 @@ class FlakeImagesPanel(QtWidgets.QWidget):
             layer.image["trace"] = {"how": "drawn"}
         self._done(layer, f"{layer.label}: border drawn ({len(pts)} points)")
 
+    # ------------------------------------------------------------------ cut (one image, several flakes)
+    def cut_pieces(self, uid: str, line: list) -> list:
+        """The pieces of this flake's border cut along ``line`` (design µm), largest first."""
+        layer = self.app.spec.layer(uid) if self.app.spec else None
+        if layer is None or not layer.outline:
+            return []
+        return [[list(p) for p in piece] for piece in geo.split_polygon(layer.outline, line)]
+
+    def cut_targets(self, uid: str) -> list:
+        """Layers a piece can go to: this flake first, then flakes of the same material (nearest in the stack
+        first: the other half of a twisted bilayer), then every other flake."""
+        spec = self.app.spec
+        flakes = [l for l in spec.layers if is_flake(self.app.config, l)]
+        src = spec.layer(uid)
+        idx = {l.uid: i for i, l in enumerate(spec.layers)}
+        others = [l for l in flakes if l.uid != uid]
+        others.sort(key=lambda l: (l.material != src.material, abs(idx[l.uid] - idx[uid])))
+        return [src] + others
+
+    def default_assignment(self, uid: str, n: int, by_stack: bool = False) -> list:
+        if by_stack:            # pieces in order along the cut flake → the same-material layers bottom → top
+            src = self.app.spec.layer(uid)
+            same = [l.uid for l in self.app.spec.layers if is_flake(self.app.config, l) and l.material == src.material
+                    and l.function == src.function]
+            return [same[i] if i < len(same) else None for i in range(n)]
+        targets = [l.uid for l in self.cut_targets(uid)]
+        same = [t for t in targets[1:] if self.app.spec.layer(t).material == self.app.spec.layer(uid).material]
+        order = [uid] + same
+        return [order[i] if i < len(order) else None for i in range(n)]
+
+    def distribute(self, uid: str, pieces: list, targets: list, quiet: bool = False) -> list[str]:
+        """Piece i → layer ``targets[i]`` (None: dropped). Each layer given a piece gets this flake's image record
+        (copied: same file, scale, turn, reference angle; it can then be moved on its own) and the piece as border.
+        This flake keeps its image; with no piece it has no border. Returns the labels of the layers set."""
+        spec = self.app.spec
+        src = spec.layer(uid)
+        chosen = [t for t in targets if t]
+        if len(set(chosen)) != len(chosen):
+            raise ValueError("Each layer can take one piece only")
+        img = copy.deepcopy(src.image or {})            # as cut: the pieces are in this frame (before any re-centring)
+        arr = self.app.layer_image(uid)
+        done = []
+        for piece, t in zip(pieces, targets):
+            if not t:
+                continue
+            layer = spec.layer(t)
+            if t != uid or not layer.image:
+                new = copy.deepcopy(img)
+                new.pop("trace", None)
+                layer.image = new
+                if arr is not None:
+                    self.app.layer_images[t] = arr
+                self._ctx.pop(t, None)
+            self._set_outline(layer, piece, "cut")
+            layer.image["trace"]["from"] = uid
+            done.append(layer.label)
+        if uid not in chosen:
+            src.outline = None
+            if src.image:
+                src.image.pop("trace", None)
+        self.app.spec_changed("outline")
+        if self.app.stack_panel.current:
+            self.app.stack_panel.refresh(self.app.stack_panel.current)
+        self.app.refresh_layout_canvas()
+        self.refresh()
+        self.refresh_3d()
+        if self.trace_dialog is not None and self.trace_dialog.isVisible():
+            self.trace_dialog.redraw()
+        if not quiet:
+            self.app.status(f"{src.label}: cut into {len(pieces)} pieces → " + ", ".join(done)
+                            + ". Each can now be moved on its own in Flake layout; the twist turns the upper one.")
+        return done
+
+    # ------------------------------------------------------------------ cut pieces of one monolayer (user, 2026-12-09)
+    def _graphene_map(self, uid: str):
+        """Layer counts of this layer's image (``graphene_layers``), asking for a missing setting; None when cancelled
+        or not graphene (said)."""
+        layer = self.app.spec.layer(uid)
+        arr = self.app.layer_image(uid)
+        if arr is None:
+            self.app.warn("Graphene layers", f"{layer.label}: upload its image first.")
+            return None
+        key = (id(arr), (layer.image or {}).get("um_per_px"))
+        got = self._lm.get(uid)
+        if got is not None and got[0] == key:
+            return got[1]
+        for _ in range(3):
+            try:
+                lm = thickness.graphene_map(arr, (layer.image or {}).get("um_per_px"), self.app.config, self.app.spec)
+                self._lm[uid] = (key, lm)
+                return lm
+            except MissingValues as exc:
+                dlg = MissingValuesDialog(exc.items, self.app, "Values needed", "Counting graphene layers needs these values.")
+                if not dlg.exec():
+                    return None
+                apply_answers(self.app.config, dlg.answers())
+            except ValueError as exc:
+                self.app.warn("Graphene layers", f"{layer.label}: {exc}.")
+                return None
+        return None
+
+    def find_cut_pieces(self, uid: str, targets: list | None = None, parent=None) -> list[str] | None:
+        """Trace flake › Find cut pieces: the monolayer pieces of this layer's image (one monolayer cut in pieces), each
+        piece's border its monolayer part (``graphene_layers.find_pieces``); piece i → layer ``targets[i]`` (asked in
+        :class:`CutDialog` when None: by default the pieces in order along the cut flake → this material's layers bottom →
+        top). Each layer keeps its piece's folds / thicker parts (``trace["parts"]``, image px)."""
+        layer = self.app.spec.layer(uid)
+        lm = self._graphene_map(uid)
+        if lm is None:
+            return None
+        cut, rest = gl.find_pieces(lm)
+        if not cut:
+            self.app.warn("Find cut pieces", f"{layer.label}: no monolayer piece of at least {gl.MIN_PIECE_UM2:g} µm² found in "
+                          "its image.")
+            return None
+        pieces = [self._to_design(layer, p.border) for p in cut]
+        if targets is None:
+            td = self.trace_dialog if (self.trace_dialog is not None and self.trace_dialog.isVisible()
+                                       and self.trace_dialog.uid == uid) else None
+            if td is not None:
+                for i, piece in enumerate(pieces):
+                    td.canvas.set_polygon(f"cutpiece:{i}", piece, PIECE_COLOURS[i % len(PIECE_COLOURS)], False, 120, 0.30, 2.0)
+            dlg = CutDialog(parent or td or self, self, uid, pieces, texts=[p.text() for p in cut], by_stack=True)
+            ok = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            if not ok:
+                if td is not None:
+                    td.redraw()
+                return None
+            targets = dlg.targets()
+        done = self.distribute(uid, pieces, targets, quiet=True)
+        spec = self.app.spec
+        lines = []
+        for k, (p, t) in enumerate(zip(cut, targets)):
+            if not t:
+                continue
+            tr = spec.layer(t).image.setdefault("trace", {})
+            tr.update({"mode": "monolayer", "parts": p.parts, "piece": k + 1, "of": len(cut)})
+            lines.append(f"{spec.layer(t).label} ← piece {k + 1} ({p.text()})")
+        self.app.spec_changed("outline")
+        self.refresh()
+        if self.current:
+            self._show_details(spec.layer(self.current))
+        if self.trace_dialog is not None and self.trace_dialog.isVisible():
+            self.trace_dialog.redraw(fit=True)
+        self.app.status(f"{layer.label}: {len(cut)} cut piece{'s' * (len(cut) != 1)} found, borders = their monolayer: "
+                        + "; ".join(lines) + ". Pieces in order along the flake — Reverse in Find cut pieces… if the "
+                        "other end is the bottom layer.")
+        return done
+
+    def _trace_graphene(self, uid: str) -> list[str] | None:
+        """Trace all on a graphene layer: its image's monolayer pieces (several: given to this material's layers that
+        have no border of their own, in order along the flake; one: this layer's border). None: not done (traced as
+        any flake instead)."""
+        layer = self.app.spec.layer(uid)
+        arr = self.app.layer_image(uid)
+        if arr is None:
+            return None
+        try:
+            lm = thickness.graphene_map(arr, (layer.image or {}).get("um_per_px"), self.app.config, self.app.spec)
+        except (ValueError, MissingValues):
+            return None
+        cut, _rest = gl.find_pieces(lm)
+        if not cut:
+            return None
+        path = (layer.image or {}).get("path")
+        free = lambda t: (t == uid or (not ((self.app.spec.layer(t).image or {}).get("trace") or {}).get("how") in HAND_MADE  # noqa: E731
+                          and (self.app.spec.layer(t).image or {}).get("path") in (None, path)))
+        targets = [t if (t and free(t)) else None for t in self.default_assignment(uid, len(cut), by_stack=True)]
+        if len(cut) == 1 or not any(targets):
+            p = max(cut, key=lambda q: q.area_um2)
+            self._set_outline(layer, self._to_design(layer, p.border), "auto", "monolayer")
+            layer.image["trace"]["parts"] = p.parts
+            return [layer.label]
+        if uid not in targets:            # this layer's image holds the pieces: it takes the first free one itself
+            return None
+        return self.find_cut_pieces(uid, targets)
+
     def clear(self, uid: str) -> None:
         layer = self.app.spec.layer(uid)
         layer.outline = None
@@ -487,6 +716,58 @@ class FlakeImagesPanel(QtWidgets.QWidget):
             it = self.list.topLevelItem(i)
             if it.data(0, Qt.ItemDataRole.UserRole) == layer.uid:
                 it.setText(1, self._status(layer))
+
+    # ------------------------------------------------------------------ thickness
+    def _outline_px(self, layer) -> list[tuple[float, float]]:
+        inv, ok = self.app._image_qtransform(layer.image).inverted()
+        if not ok:
+            raise ValueError("The image transform cannot be inverted")
+        return [(q.x(), q.y()) for q in (inv.map(QtCore.QPointF(x, y)) for x, y in layer.outline)]
+
+    def check_thickness(self, uid: str) -> dict | None:
+        """Check thickness (user, 2026-11-24): the flake's colour on the oxide → graphite layers / hBN nm (ustack.thickness)."""
+        layer = self.app.spec.layer(uid)
+        arr = self.app.layer_image(uid)
+        if layer is None or arr is None or not layer.outline:
+            self.app.warn("Check thickness", "Trace the flake first: its border tells which pixels are the flake.")
+            return None
+        for _ in range(3):
+            try:
+                if thickness.is_graphene(layer):
+                    res = thickness.check_graphene(arr, self._outline_px(layer), layer.image.get("um_per_px"), self.app.config,
+                                                   self.app.spec)
+                else:
+                    res = thickness.check_flake(arr, self._outline_px(layer), layer.image.get("um_per_px"), self.app.config,
+                                                self.app.spec, thickness.expected_material(layer))
+                break
+            except MissingValues as exc:
+                dlg = MissingValuesDialog(exc.items, self.app, "Values needed", "Check thickness needs these values (saved as presets).")
+                if not dlg.exec():
+                    return None
+                apply_answers(self.app.config, dlg.answers())
+            except ValueError as exc:
+                self.app.warn("Check thickness", f"{layer.label}: {exc}")
+                return None
+        else:
+            return None
+        layer.image["thickness"] = res
+        self.app.spec_changed("image")
+        self.app.status(f"{layer.label}: {res['summary']}")
+        self._show_details(layer)
+        return res
+
+    def use_thickness(self, uid: str) -> None:
+        layer = self.app.spec.layer(uid)
+        t, n = thickness.thickness_value((layer.image or {}).get("thickness"))
+        if t is None:
+            return
+        note = "from its colour (Flake images › Check thickness)"
+        layer.thickness_nm = Q(round(t, 1), "measured", note=note)
+        if n and hasattr(layer, "layer_count"):
+            layer.layer_count = Q(int(n), "measured", note=note)
+        self.app.spec_changed("thickness")
+        self.app.stack_panel.refresh(uid)
+        self.app.status(f"{layer.label}: thickness {t:.1f} nm" + (f" ({n} layers)" if n else "") + " written (measured).")
 
     def _image_param(self, uid: str, key: str, value) -> None:
         self.app.set_image_param(uid, key, value)
@@ -524,6 +805,9 @@ class TraceDialog(Dialog):
                                  "point to move them all; Delete / Backspace or the trash button removes them"),
                                 ("wand", "mask", "Trace by clicking the flake"),
                                 ("draw", "annotate", "Draw the border: click its corners, double-click to close"),
+                                ("cut", "scissors", "Cut the border in pieces (one image holding several flakes, e.g. both "
+                                 "WSe2 halves of a twisted device): click along the cut, across the border, double-click "
+                                 "or Enter to end; then choose the layer each piece goes to"),
                                 ("measure", "measure", "Measure a length: click the start, then click the end (double-click or Esc clears)")):
             b = tool_strip_button(icon, tip, checkable=True)
             group.addButton(b)
@@ -556,6 +840,10 @@ class TraceDialog(Dialog):
         bar.addWidget(button("Next candidate", lambda: self.uid and panel.auto_trace(self.uid, self.mode.currentData(), nxt=True), None,
                              "Another flake in the image, if the first guess is not the one"))
         bar.addWidget(button("Clear", lambda: self.uid and panel.clear(self.uid)))
+        self.pieces_btn = button("Find cut pieces", lambda: self.uid and panel.find_cut_pieces(self.uid, parent=self), None,
+                                 "One monolayer cut into pieces: find each piece's monolayer border (folds, thicker graphite "
+                                 "and tears left out) and choose the graphene layer each goes to")
+        bar.addWidget(self.pieces_btn)
         bar.addStretch(1)
         self.info = coord_label("x -00000.00 µm   y -00000.00 µm")
         bar.addWidget(self.info)
@@ -573,6 +861,7 @@ class TraceDialog(Dialog):
         self.canvas.wandClicked.connect(self._wand)
         self.canvas.polygonEdited.connect(lambda key, pts: panel.edited(key.split(":", 1)[1], pts))
         self.canvas.polygonDrawn.connect(self._drawn)
+        self.canvas.cutDrawn.connect(self.cut)
         self.canvas.verticesSelected.connect(self._points_selected)
         self.canvas.message.connect(self.hint.setText)
         self.canvas.cursorMoved.connect(lambda x, y: self.info.setText(f"x {x:8.2f} µm   y {y:8.2f} µm"))
@@ -586,6 +875,7 @@ class TraceDialog(Dialog):
         cur = (img.get("trace") or {}).get("mode") or ("colour" if prefers_faint(self.app.config, layer) else "flake")
         self.mode.setCurrentIndex(self.mode.findData(cur))
         self.setWindowTitle(f"Trace flake — {layer.label}")
+        self.pieces_btn.setVisible(thickness.is_graphene(layer))
         self.tools["pointer"].setChecked(True)
         self.redraw(fit=True)
 
@@ -604,13 +894,77 @@ class TraceDialog(Dialog):
         if layer.outline:
             c.set_polygon(f"outline:{layer.uid}", layer.outline, layer_color(layer, self.app.config), True, 100, 0.12)
             c.set_active_polygon(f"outline:{layer.uid}")
+        for k, part in enumerate((img.get("trace") or {}).get("parts") or []):     # not monolayer: shown, never the border
+            if img.get("um_per_px") and len(part.get("px") or []) >= 3:
+                col = "#d02020" if part.get("layers", 0) >= 2 else "#d08a00"
+                c.set_polygon(f"part:{k}", gl.px_to_design(img, part["px"]), col, False, 95, 0.18, 1.0, True)
+        siblings = self._siblings(layer)
+        for other, pts in siblings:                     # the other pieces cut from this image, for reference
+            c.set_polygon(f"piece:{other.uid}", pts, layer_color(other, self.app.config), False, 90, 0.05, 1.2, True)
         how = (img.get("trace") or {}).get("how")
+        parts = (img.get("trace") or {}).get("parts")
         self.hint.setText((f"Border: {STATUS_TEXT.get(how, 'set')}. " if layer.outline else "No border yet. ")
+                          + (f"Not monolayer (red: folds / thicker, orange: tears): {gl.parts_text(parts)}. " if parts else "")
                           + "Wrong flake? Next candidate, or pick the wand and click it. Drag points to correct the border; "
-                          "add points on the border or box-select several to move or delete them.")
+                          "add points on the border or box-select several to move or delete them."
+                          + (" Dashed: " + ", ".join(o.label for o, _ in siblings) + " (cut from this image)." if siblings else
+                             " One image with several flakes? Cut (scissors) splits the border between layers."))
         if fit:
             c.fit()
             QtCore.QTimer.singleShot(0, c.fit)
+
+    def _siblings(self, layer) -> list:
+        """Other flakes with a border cut from this same picture, mapped into this image's frame."""
+        img = layer.image or {}
+        if not img.get("path") or not img.get("um_per_px"):
+            return []
+        here = image_transform(img["um_per_px"], img.get("angle_deg", 0.0), img.get("x", 0.0), img.get("y", 0.0),
+                               img.get("mirror", False))
+        out = []
+        for other in self.app.spec.layers:
+            oi = other.image or {}
+            if (other.uid == layer.uid or not other.outline or oi.get("path") != img.get("path")
+                    or (oi.get("trace") or {}).get("how") != "cut" or not oi.get("um_per_px")):
+                continue
+            there, ok = image_transform(oi["um_per_px"], oi.get("angle_deg", 0.0), oi.get("x", 0.0), oi.get("y", 0.0),
+                                        oi.get("mirror", False)).inverted()
+            if not ok:
+                continue
+            m = there * here
+            out.append((other, [[q.x(), q.y()] for q in (m.map(QtCore.QPointF(x, y)) for x, y in other.outline)]))
+        return out
+
+    def cut(self, line: list, targets: list | None = None) -> bool:
+        """Cut the border along ``line`` (design µm); ``targets`` (layer uid or None per piece, largest piece first)
+        skips the window."""
+        self.tools["pointer"].setChecked(True)
+        layer = self.app.spec.layer(self.uid) if (self.app.spec and self.uid) else None
+        if layer is None:
+            return False
+        if not layer.outline:
+            self.hint.setText("Trace the whole flake first (Auto trace or the wand), then cut its border.")
+            return False
+        pieces = self.panel.cut_pieces(self.uid, line)
+        if len(pieces) < 2:
+            self.hint.setText("That line does not cut the border in two: draw it across the flake, from one edge to the other.")
+            return False
+        if targets is None:
+            for i, piece in enumerate(pieces):
+                self.canvas.set_polygon(f"cutpiece:{i}", piece, PIECE_COLOURS[i % len(PIECE_COLOURS)], False, 120, 0.30, 2.0)
+            dlg = CutDialog(self, self.panel, self.uid, pieces)
+            ok = dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted
+            targets = dlg.targets() if ok else None
+            if not ok:
+                self.redraw()
+                return False
+        try:
+            self.panel.distribute(self.uid, pieces, targets)
+        except ValueError as exc:
+            self.app.warn("Cut", str(exc))
+            self.redraw()
+            return False
+        self.redraw(fit=True)                            # the image was re-centred on this piece
+        return True
 
     def _points_selected(self, n: int) -> None:
         self.trash.setEnabled(n > 0)
@@ -633,3 +987,85 @@ class TraceDialog(Dialog):
             return
         i = flakes.index(self.uid) if self.uid in flakes else -1
         self.panel.trace(flakes[(i + d) % len(flakes)])
+
+
+class CutDialog(Dialog):
+    """Trace flake › Cut: the layer each piece goes to (piece colours as drawn in the trace window)."""
+
+    def __init__(self, parent, panel: FlakeImagesPanel, uid: str, pieces: list, texts: list | None = None,
+                 by_stack: bool = False):
+        super().__init__(parent)
+        self.panel, self.uid, self.pieces = panel, uid, pieces
+        spec = panel.app.spec
+        src = spec.layer(uid)
+        self.setWindowTitle(f"Cut — {src.label}")
+        self.resize(640 if texts else 560, 200 + (46 if texts else 34) * len(pieces))
+        self.body.addWidget(label(f"Where each piece goes", "cardTitle"))
+        self.body.addWidget(label(("The monolayer was found in %d pieces, numbered in order along the cut flake; each border "
+                                   "is the piece's monolayer part (folds, thicker graphite and tears left out). By default "
+                                   "piece 1 goes to the lowest graphene layer — Reverse if the other end is the bottom one. "
+                                   if by_stack else "The border was cut in %d pieces (coloured in the trace window). ")
+                                  % len(pieces) + "Each layer given a piece uses this image too; it can then be moved and "
+                                  "turned on its own in Flake layout (the twist of the upper device layer turns it).", "hint", wrap=True))
+        targets = panel.cut_targets(uid)
+        default = panel.default_assignment(uid, len(pieces), by_stack=by_stack)
+        grid = QtWidgets.QGridLayout()
+        grid.setHorizontalSpacing(8)
+        self.combos = []
+        for i, piece in enumerate(pieces):
+            sw = QtWidgets.QLabel()
+            sw.setFixedSize(14, 14)
+            sw.setStyleSheet(f"background: {PIECE_COLOURS[i % len(PIECE_COLOURS)]}; border-radius: 2px;")
+            grid.addWidget(sw, i, 0)
+            grid.addWidget(label(f"Piece {i + 1} · " + (texts[i] if texts else f"{geo.poly_area(piece):.0f} µm²"),
+                                 "fieldLabel", wrap=True), i, 1)
+            combo = ComboBox()
+            for l in targets:
+                note = " (this flake)" if l.uid == uid else (" — has a border, replaced" if l.outline else "")
+                combo.addItem(f"{l.label}{note}", l.uid)
+            combo.addItem("Not used (drop it)", None)
+            combo.setCurrentIndex(max(0, combo.findData(default[i])) if default[i] else combo.count() - 1)
+            combo.currentIndexChanged.connect(self._check)
+            grid.addWidget(combo, i, 2)
+            self.combos.append(combo)
+        grid.setColumnStretch(2, 1)
+        self.body.addLayout(grid)
+        self.problem = label("", "hint", wrap=True)
+        self.body.addWidget(self.problem)
+        self.body.addStretch(1)
+        swap = button("Reverse", self._reverse, None, "The other end of the flake first") if len(pieces) >= 3 else \
+            button("Swap", self._swap, None, "Exchange the layers of pieces 1 and 2")
+        swap.setVisible(len(pieces) >= 2)
+        self.ok = button("Cut", self._accept, "primary")
+        self.ok.setDefault(True)
+        self.body.addLayout(buttons_row(swap, button("Cancel", self.reject), self.ok))
+        modernize(self)
+        self._check()
+
+    def targets(self) -> list:
+        return [c.currentData() for c in self.combos]
+
+    def _reverse(self) -> None:
+        idx = [c.currentIndex() for c in self.combos][::-1]
+        for c, i in zip(self.combos, idx):
+            c.setCurrentIndex(i)
+
+    def _swap(self) -> None:
+        a, b = self.combos[0].currentIndex(), self.combos[1].currentIndex()
+        self.combos[0].setCurrentIndex(b)
+        self.combos[1].setCurrentIndex(a)
+
+    def _check(self) -> None:
+        chosen = [t for t in self.targets() if t]
+        dup = len(set(chosen)) != len(chosen)
+        self.problem.setText("Each layer can take one piece only." if dup else
+                             ("Choose a layer for at least one piece." if not chosen else ""))
+        self.ok.setEnabled(bool(chosen) and not dup)
+
+    def _accept(self) -> None:
+        spec = self.panel.app.spec
+        replaced = [spec.layer(t).label for t in self.targets() if t and t != self.uid and spec.layer(t).outline]
+        if replaced and not confirm(self, "Replace borders", "These layers already have a border (and maybe their own "
+                                    "image); the cut replaces them:\n\n" + "\n".join(replaced), "Replace"):
+            return
+        self.accept()

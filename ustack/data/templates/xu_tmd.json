@@ -210,6 +210,11 @@
     "Wash, AFM-clean; EBL + evaporation of the Pt contact gates and the Cr/Au connecting electrodes; AFM-clean again.   [UStack Stage 2: contact gates + leads]",
     "Transfer the hBN/graphite/hBN top gate."
   ],
+  "ebl_steps": [
+    "hall_bars",
+    "contact_gate",
+    "electrodes"
+  ],
   "stage2": {},
   "history": [],
   "validation": {}

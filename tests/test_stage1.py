@@ -30,9 +30,9 @@ def test_answers_are_saved_as_approved(cfg):
     assert again.gds_layer("hallbar_etch") == (21, 0)
 
 
-def test_four_builtin_templates(cfg):
+def test_builtin_templates(cfg):
     ids = [t.id for t in templates.list_templates() if t.builtin]
-    assert ids == ["xu_tmd", "mak_tmd", "xia_graphene", "ju_rhombohedral"]
+    assert ids == ["xu_tmd", "mak_tmd", "xia_graphene", "ju_rhombohedral", "mattg_metal_gates"]
     for tid in ids:
         spec = templates.load_template(tid)
         report = validation.validate_stage1(spec, cfg)

@@ -47,6 +47,7 @@ class Slab:
     thickness_nm: float | None
     translucent: bool
     known: bool
+    part: int = 0                     # Separate Parts: slabs with the same part move together (:func:`part_groups`)
 
 
 def display_height(t_nm: float | None) -> float:
@@ -106,6 +107,51 @@ def footprints(spec: DeviceSpec, config: LabConfig, layer: Layer, hb: HallBar | 
     return [geo.nominal_rect(extent * 0.5, extent * 0.7)]
 
 
+def _is_metal_part(layer: Layer, config: LabConfig) -> bool:
+    from .ebl_steps import _metal_part
+    return _metal_part(layer, config)
+
+
+def part_groups(spec: DeviceSpec, config: LabConfig) -> list[int]:
+    """Separate Parts (user, 2026-11-23): the stack split into parts instead of layers — one part id per layer (bottom →
+    top; a part is a run of consecutive layers, so it can be moved apart as one).
+
+    * a metal part (fingers, contact gate, metal gates, contacts, electrodes) sticks to the layer it is written on (the
+      layer below it);
+    * the top gate sticks to the layer it lies on (its dielectric);
+    * the device layers stay together and attach to the nearest metal part — the one touching them in the stack (right
+      below, e.g. the tWSe2 fingers, or right above); with both, a contact metal first, then the one below. With no
+      metal part touching them they are a part of their own.
+    Every other layer is a part of its own."""
+    layers = spec.layers
+    n = len(layers)
+    joined = [False] * n                              # joined[i]: layer i moves with layer i − 1
+    metal = [_is_metal_part(l, config) for l in layers]
+    for i in range(1, n):
+        if metal[i] or layers[i].function == "top_gate":
+            joined[i] = True
+    devs = [i for i, l in enumerate(layers) if l.function == "device_layer"]
+    if devs:
+        a, b = min(devs), max(devs)
+        for i in range(a + 1, b + 1):                 # the device layers (and anything between them) together
+            joined[i] = True
+        # the metal part touching them (right below or above; with both, a contact metal first, then the one below) — a
+        # metal farther away would carry the flakes between with it (e.g. a graphene's top hBN to its metal top gate)
+        metals = [i for i in (a - 1, b + 1) if 0 < i < n and metal[i]]
+        if metals:
+            m = min(metals, key=lambda i: (layers[i].function not in ("hall_bar_contacts", "source_drain"), i > b))
+            if m < a and a > 0:
+                joined[a] = True                      # onto the part below (that the metal belongs to)
+            elif m > b and b + 1 < n:
+                joined[b + 1] = True                  # the part above comes down onto the device
+    out, part = [], 0
+    for i in range(n):
+        if i and not joined[i]:
+            part += 1
+        out.append(part)
+    return out
+
+
 def build_scene(spec: DeviceSpec, config: LabConfig, chip: dict[str, list[geo.Poly]] | None = None) -> list[Slab]:
     """One slab per layer. ``chip`` (``ebl_flow.structure_footprints``): footprints from Stage 2 (the flakes where
     they are on the chip, the patterned metal as generated) — those layers use them, the others their usual footprint."""
@@ -120,13 +166,14 @@ def build_scene(spec: DeviceSpec, config: LabConfig, chip: dict[str, list[geo.Po
     extent = max(sizes + [10.0])
     slabs: list[Slab] = []
     z = 0.0
-    for layer in spec.layers:
+    parts = part_groups(spec, config)
+    for layer, part in zip(spec.layers, parts):
         t = thickness_nm(layer)
         h = display_height(t) if layer.function != "substrate" else 1.2
         polys = chip[layer.uid] if chip is not None and layer.uid in chip else footprints(spec, config, layer, hb, extent)
         cat = category(config, layer)
         slabs.append(Slab(layer.uid, layer.label, layer_color(layer, config), polys, z, h, t,
-                          translucent=layer.material == "hBN", known=t is not None))
+                          translucent=layer.material == "hBN", known=t is not None, part=part))
         # every layer sits wholly above the one before (no draping into pre-patterned fingers): the 3D view
         # paints bottom to top, which is only exact when layers do not interpenetrate in height
         z += h

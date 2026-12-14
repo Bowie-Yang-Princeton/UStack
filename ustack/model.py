@@ -272,6 +272,7 @@ class DeviceSpec:
     requirements: list[Requirement] = field(default_factory=list)
     references: list[dict] = field(default_factory=list)
     process: list[str] = field(default_factory=list)          # fabrication order notes (template)
+    ebl_steps: list[str] | None = None                        # EBL steps in process order (ebl_steps.STEPS keys); None = from the stack
     stage2: dict = field(default_factory=dict)
     history: list[dict] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
@@ -313,7 +314,7 @@ class DeviceSpec:
             "pattern_params": {k: q.to_json() for k, q in self.pattern_params.items()},
             "gate_limits_V": {k: q.to_json() for k, q in self.gate_limits_V.items()},
             "requirements": [r.to_json() for r in self.requirements], "references": self.references,
-            "process": self.process, "stage2": self.stage2, "history": self.history, "validation": self.validation,
+            "process": self.process, "ebl_steps": self.ebl_steps, "stage2": self.stage2, "history": self.history, "validation": self.validation,
         }
 
     @classmethod
@@ -329,6 +330,7 @@ class DeviceSpec:
             gate_limits_V={k: Q.from_json(v) for k, v in data.get("gate_limits_V", {}).items()},
             requirements=[Requirement.from_json(r) for r in data.get("requirements", [])],
             references=list(data.get("references", [])), process=list(data.get("process", [])),
+            ebl_steps=list(data["ebl_steps"]) if data.get("ebl_steps") is not None else None,
             stage2=dict(data.get("stage2", {})), history=list(data.get("history", [])),
             validation=dict(data.get("validation", {})))
         spec.id = data.get("id", spec.id)

@@ -3,7 +3,8 @@ built from scratch (substrate, bottom gate, device layers, top gate, then the hB
 from a plain-English description (the assistant's draft, reviewed before it is used).
 Dimensions are never asked here: Configure or the user fills them afterwards.
 
-From a template, **Edit Template** (user, 2026-11-21) is a second step in the same window: the chosen template's layers
+From a template, **Choose template** (user, 2026-11-25; the primary button on that tab, also a double-click) leads to the
+second step in the same window, Edit Template (user, 2026-11-21), whose primary button is Create device: the chosen template's layers
 (add, remove, reorder, materials, functions …), structure rules, contacts and S/D style edited before the device is made
 from it (:class:`ustack.ui.template_editor.TemplateEditor` on a copy); the template file is untouched unless "Save as lab
 template…" is used. Back returns to the choice (the edit is kept while the same template stays chosen)."""
@@ -60,15 +61,13 @@ class NewDeviceDialog(Dialog):
         self.editor = None                           # TemplateEditor of the chosen template (made on Edit Template)
         self._edit_path: str | None = None
         self.body.addWidget(self.steps, 1)
-        self.create = button("Create device", self._create, "primary")
-        self.edit_btn = button("Edit Template", self.edit_template, None,
-                               "Next step: adjust the chosen template's layers and options before creating the device")
+        self.create = button("Create device", self._primary, "primary")
         self.back_btn = button("Back", self.back, None, "Back to choosing how to start (your edit is kept)")
         self.save_tpl_btn = button("Save as lab template…", self.save_template, None,
                                    "Keep this edit as a new lab template too (the original template is not changed)")
         foot = QtWidgets.QHBoxLayout()
         foot.setSpacing(8)
-        for b in (self.back_btn, self.edit_btn):
+        for b in (self.back_btn,):
             foot.addWidget(b)
         foot.addStretch(1)
         for b in (self.save_tpl_btn, button("Cancel", self.reject), self.create):
@@ -81,10 +80,19 @@ class NewDeviceDialog(Dialog):
     # ------------------------------------------------------------------ steps
     def _update_buttons(self) -> None:
         editing = self.steps.currentWidget() is self.edit_page
-        self.edit_btn.setVisible(not editing and self.PAGES[self.tabs.currentIndex()] == "template")
-        self.edit_btn.setEnabled(self.tpl.currentItem() is not None)
+        choosing = not editing and self.PAGES[self.tabs.currentIndex()] == "template"
+        self.create.setText("Choose template" if choosing else "Create device")
+        self.create.setToolTip("Next step: adjust the chosen template's layers and options, then create the device"
+                               if choosing else "")
         self.back_btn.setVisible(editing)
         self.save_tpl_btn.setVisible(editing)
+
+    def _primary(self) -> None:
+        """Choose template (template tab, first step) → Edit Template; otherwise Create device."""
+        if self.steps.currentWidget() is not self.edit_page and self.PAGES[self.tabs.currentIndex()] == "template":
+            self.edit_template()
+        else:
+            self._create()
 
     def edit_template(self) -> None:
         """Step 2: the chosen template in the layer editor (a copy; kept while the same template stays chosen)."""
@@ -138,8 +146,8 @@ class NewDeviceDialog(Dialog):
                 self.tpl.setCurrentItem(it)
         if self.tpl.currentItem() is None and self.tpl.topLevelItemCount():
             self.tpl.setCurrentItem(self.tpl.topLevelItem(0))
-        self.tpl.itemDoubleClicked.connect(lambda *_: self._create())
-        self.tpl.currentItemChanged.connect(lambda *_: self._update_buttons() if hasattr(self, "edit_btn") else None)
+        self.tpl.itemDoubleClicked.connect(lambda *_: self.edit_template())
+        self.tpl.currentItemChanged.connect(lambda *_: self._update_buttons() if hasattr(self, "create") else None)
         lay.addWidget(self.tpl, 1)
         self.tpl_desc = label("", "muted", wrap=True)
         self.tpl.currentItemChanged.connect(lambda *_: self._show_description())

@@ -796,3 +796,333 @@ def layer_polygons(gds_path: str | Path, layer: tuple[int, int], near: tuple[flo
         q = p.resolved_holes() if p.holes() else p
         out.append([(pt.x * DBU, pt.y * DBU) for pt in q.each_point_hull()])
     return out
+
+
+# ====================================================================== graphene: metal gates, 1D Hall bar (MATTG batch 2)
+#: Layer meanings of the lab's MATTG batch 2 designs (stack_1/4/5/6.gds in 'Gr device training/MATTG Batch 2 100826/
+#: KLayout_4_devices_FIXED'), as stated by the user on 2026-12-07 (the KLayout sessions name 'Board Etch', 'Top Gate',
+#: 'Contacts' — the Hall-bar etch — and 'Electrodes' the same way). 1 landing area, 2 pre-patterned metal bottom gate,
+#: 3 markers, 4 bond pads, 8 electrodes everywhere; the etches and the top gate change places between files. Layer 9:
+#: the region the board etch keeps (stacks 1, 4, 5 — it is the hole of the board-etch exposure); in stack 6 a small box
+#: at the end of the top-gate lead. A user statement about these files, not a lab-wide convention.
+MATTG_BATCH2_LAYERS: dict[str, dict[str, tuple[int, int]]] = {
+    "stack_1": {"landing": (1, 0), "bottom_gate": (2, 0), "markers": (3, 0), "pads": (4, 0), "top_gate": (5, 0),
+                "hallbar_etch": (6, 0), "board_etch": (7, 0), "electrodes": (8, 0), "layer9": (9, 0)},
+    "stack_4": {"landing": (1, 0), "bottom_gate": (2, 0), "markers": (3, 0), "pads": (4, 0), "board_etch": (5, 0),
+                "hallbar_etch": (6, 0), "top_gate": (7, 0), "electrodes": (8, 0), "layer9": (9, 0)},
+    "stack_5": {"landing": (1, 0), "bottom_gate": (2, 0), "markers": (3, 0), "pads": (4, 0), "board_etch": (5, 0),
+                "top_gate": (6, 0), "hallbar_etch": (7, 0), "electrodes": (8, 0), "layer9": (9, 0)},
+    "stack_6": {"landing": (1, 0), "bottom_gate": (2, 0), "markers": (3, 0), "pads": (4, 0), "board_etch": (5, 0),
+                "top_gate": (6, 0), "hallbar_etch": (7, 0), "electrodes": (8, 0), "layer9": (9, 0)},
+}
+#: Process order the user gave for these devices (2026-12-07): bottom gate, board etch, top gate, Hall-bar etch, electrodes.
+MATTG_STEP_ORDER = ("bottom_gate", "board_etch", "top_gate", "hallbar_etch", "electrodes")
+
+
+def _rot(reg: kdb.Region, deg: float) -> kdb.Region:
+    return reg.transformed(kdb.ICplxTrans(1.0, deg, False, 0, 0))
+
+
+def _holes(reg: kdb.Region) -> list[kdb.Region]:
+    out = []
+    for p in reg.each():
+        for h in range(p.holes()):
+            out.append(kdb.Region(kdb.Polygon(list(p.each_point_hole(h)))))
+    return out
+
+
+def _hulls(reg: kdb.Region) -> kdb.Region:
+    out = kdb.Region()
+    for p in reg.each():
+        out.insert(kdb.Polygon(list(p.each_point_hull())))
+    return out.merged()
+
+
+def _long_axis_deg(reg: kdb.Region) -> float:
+    """Direction (deg, in [−90, 90)) of the longest straight edge of a region: a strip's axis."""
+    best, bl = 0.0, -1.0
+    for e in reg.edges().each():
+        L = e.length()
+        if L > bl:
+            bl, best = L, math.degrees(math.atan2(e.dy(), e.dx()))
+    best = (best + 90.0) % 180.0 - 90.0
+    return best
+
+
+def _vspan(reg: kdb.Region) -> tuple[float, float]:
+    b = reg.bbox()
+    return b.bottom * DBU, b.top * DBU
+
+
+def _xslice(reg: kdb.Region, u_um: float, h_um: float = 0.02) -> tuple[float, float] | None:
+    """(v_low, v_high) of a region along the vertical line u = u_um."""
+    piece = reg & kdb.Region(kdb.Box(_dbu(u_um - h_um / 2), -_BIG, _dbu(u_um + h_um / 2), _BIG))
+    if piece.is_empty():
+        return None
+    return _vspan(piece)
+
+
+def _teeth(strip: kdb.Region, tip_v: float, sign: int) -> dict:
+    """Serrations of a strip's end: the peaks of its outline within 0.5 µm of the tip (vertices within 0.06 µm of the
+    tip line, grouped when closer than 0.08 µm along it), their spacing and depth."""
+    pts = []
+    for p in strip.each():
+        for q in p.each_point_hull():
+            v = q.y * DBU
+            if sign * (tip_v - v) < 0.5:
+                pts.append((q.x * DBU, sign * v))
+    if not pts:
+        return {"teeth": 0, "depth_um": 0.0, "pitch_um": None}
+    top = max(v for _u, v in pts)
+    tips = sorted(u for u, v in pts if top - v < 0.06)
+    groups = []
+    for u in tips:
+        if groups and u - groups[-1][-1] < 0.08:
+            groups[-1].append(u)
+        else:
+            groups.append([u])
+    centres = [sum(g) / len(g) for g in groups]
+    inner = [v for u, v in pts if min(centres) < u < max(centres) and top - v >= 0.06]
+    depth = (top - min(inner)) if inner else 0.0
+    gaps = [b - a for a, b in zip(centres, centres[1:])]
+    return {"teeth": len(centres), "depth_um": round(depth, 3), "pitch_um": round(statistics.median(gaps), 3) if gaps else None}
+
+
+def analyse_graphene_design(gds_path: str | Path, layer_roles: dict[str, tuple[int, int]], name: str | None = None) -> dict:
+    """Measure one MATTG-style design (metal bottom gate strip, board etch, metal top gate, 1D Hall bar etched out of the
+    graphene, electrodes). Local frame: the chip turned so the bottom gate runs along +u, origin on the gate's centre line
+    below the Hall bar's middle. Every number is a measurement of the lab's drawing (AGENTS.md rule 1)."""
+    gds_path = Path(gds_path)
+    regs = _read_layers(gds_path, layer_roles)
+    bg, hb, tg, el = regs["bottom_gate"], regs["hallbar_etch"], regs["top_gate"], regs["electrodes"]
+    be, l9 = regs["board_etch"], regs.get("layer9", kdb.Region())
+    ang = _long_axis_deg(bg)
+    R = lambda r: _rot(r, -ang)
+    bg, hb, tg, el, be, l9 = R(bg), R(hb), R(tg), R(el), R(be), R(l9)
+    square = _hulls(hb)
+    strips = sorted(_holes(hb), key=lambda r: r.bbox().center().x)
+    hb_box = square.bbox()
+    mid_u = hb_box.center().x * DBU
+    bg_span = _xslice(bg, mid_u)
+    bg_lo, bg_hi = bg_span
+    v0 = (bg_lo + bg_hi) / 2
+    out: dict[str, Any] = {"name": name or gds_path.stem, "gds": str(gds_path), "layers": {k: list(v) for k, v in layer_roles.items()},
+                           "bottom_gate_axis_deg": round(ang, 3)}
+    # --- bottom gate
+    bb = bg.bbox()
+    widths = []
+    for k in range(41):
+        s = _xslice(bg, bb.left * DBU + (k + 0.5) * bb.width() * DBU / 41)
+        if s:
+            widths.append(round(s[1] - s[0], 3))
+    steps_ = []
+    for k in range(1, 341):
+        a, b = _xslice(bg, bb.left * DBU + (k - 0.5) * 0.5), _xslice(bg, bb.left * DBU + (k + 0.5) * 0.5)
+        if a and b and abs((a[1] - a[0]) - (b[1] - b[0])) > 0.5:
+            steps_.append(round(bb.left * DBU + k * 0.5, 1))
+    out["bottom_gate"] = {"length_um": _um(bb.width()), "u_range_um": [_um(bb.left), _um(bb.right)], "width_changes_at_u_um": steps_,
+                          "widths_um": sorted(set(widths)), "width_at_device_um": round(bg_hi - bg_lo, 3),
+                          "centre_v_um": round(v0, 3)}
+    # --- strips (the holes of the Hall-bar etch: graphene kept under the resist)
+    rows = []
+    for s in strips:
+        lo, hi = _vspan(s)
+        n_el = sum(1 for p in el.each() if not (kdb.Region(p) & s).is_empty())
+        ws, cs = [], []
+        for v in np.linspace(lo + 0.6, hi - 0.6, 25):
+            sl = _slice(s, float(v))
+            if sl:
+                ws.append(sl[0])
+                cs.append(sl[1])
+        top_tip = _slice(s, hi - 0.7)
+        bot_tip = _slice(s, lo + 0.7)
+        rows.append({"u_top_um": round(top_tip[1], 3) if top_tip else None, "u_bottom_um": round(bot_tip[1], 3) if bot_tip else None,
+                     "v_range_um": [round(lo - v0, 3), round(hi - v0, 3)], "width_um": round(statistics.median(ws), 3) if ws else None,
+                     "straight": (max(cs) - min(cs) < 0.05) if cs else None, "electrodes": n_el,
+                     "teeth_top": _teeth(s, hi, +1), "teeth_bottom": _teeth(s, lo, -1)})
+    full = [r for r in rows if r["electrodes"] >= 2]
+    lone = [r for r in rows if r["electrodes"] == 1]
+    out["strips"] = rows
+    out["n_full_strips"], out["n_lone_strips"] = len(full), len(lone)
+    out["strip_width_um"] = _med([r["width_um"] for r in full])
+    pt = [b["u_top_um"] - a["u_top_um"] for a, b in zip(full, full[1:]) if a["u_top_um"] is not None and b["u_top_um"] is not None]
+    pb = [b["u_bottom_um"] - a["u_bottom_um"] for a, b in zip(full, full[1:])
+          if a["u_bottom_um"] is not None and b["u_bottom_um"] is not None]
+    out["pitch_at_tips_um"] = {"top": _med(pt), "bottom": _med(pb), "all": _rng(pt + pb)}
+    half_bg = (bg_hi - bg_lo) / 2
+    out["strip_beyond_bottom_gate_um"] = {"top": _med([r["v_range_um"][1] - half_bg for r in full]),
+                                          "bottom": _med([-r["v_range_um"][0] - half_bg for r in full]),
+                                          "range": _rng([r["v_range_um"][1] - half_bg for r in full]
+                                                        + [-r["v_range_um"][0] - half_bg for r in full])}
+    out["bent_strips"] = sum(1 for r in full if r["straight"] is False)
+    # --- top gate body (the part over the strips) and lead
+    tg_v = [_xslice(tg, float(u)) for u in np.linspace(full[0]["u_top_um"], full[-1]["u_top_um"], 15)] if full else []
+    tg_v = [t for t in tg_v if t]
+    if tg_v:
+        lo = statistics.median(t[0] for t in tg_v) - v0
+        hi = statistics.median(t[1] for t in tg_v) - v0
+        out["top_gate"] = {"width_um": round(hi - lo, 3), "v_range_um": [round(lo, 3), round(hi, 3)],
+                           "inside_bottom_gate_um": [round(lo + half_bg, 3), round(half_bg - hi, 3)]}
+        body = tg & kdb.Region(kdb.Box(-_BIG, _dbu(v0 + lo + 0.05), _BIG, _dbu(v0 + hi - 0.05)))
+        bb_ = body.bbox()
+        su = [r for r in rows]
+        left = min(s.bbox().left for s in strips) * DBU
+        right = max(s.bbox().right for s in strips) * DBU
+        out["top_gate"]["body_u_um"] = [_um(bb_.left), _um(bb_.right)]
+        out["top_gate"]["beyond_outer_strips_um"] = [round(left - bb_.left * DBU, 3), round(bb_.right * DBU - right, 3)]
+        lead = (tg - kdb.Region(kdb.Box(_dbu(left - 0.5), -_BIG, _dbu(right + 0.5), _BIG))).merged()
+        w, L = _strip(lead) if not lead.is_empty() else (0.0, 0.0)
+        out["top_gate"]["lead_side"] = "−u" if (left - bb_.left * DBU) > (bb_.right * DBU - right) else "+u"
+        out["top_gate"]["lead_width_um"] = round(w, 3)
+        out["top_gate"]["lead_length_um"] = round(L, 3)
+        out["top_gate"]["area_um2"] = round(tg.area() * DBU * DBU, 2)
+        touching = [p for p in el.each() if not (kdb.Region(p) & tg).is_empty()]
+        out["top_gate"]["electrodes_on_it"] = len(touching)
+        if touching:
+            ov = kdb.Region(touching[0]) & tg
+            out["top_gate"]["electrode_overlap_um2"] = round(ov.area() * DBU * DBU, 3)
+    # --- electrode landing on the strips (1D edge contacts at the serrated ends)
+    lands = []
+    for s, r in zip(strips, rows):
+        lo, hi = _vspan(s)
+        for p in el.each():
+            pr = kdb.Region(p)
+            if (pr & s).is_empty():
+                continue
+            ov = pr & s
+            olo, ohi = _vspan(ov)
+            top = abs(ohi - hi) < abs(olo - lo)
+            # its width where it covers the arm's end (half-way along the overlap), next to this arm only
+            near = pr & kdb.Region(kdb.Box(s.bbox().left - _dbu(1.5), -_BIG, s.bbox().right + _dbu(1.5), _BIG))
+            mid_v = (ohi + olo) / 2
+            sl = _slice(near, mid_v)
+            out_sl = _slice(pr, (hi + 2.0) if top else (lo - 2.0))
+            lands.append({"overlap_along_um": round((ohi - olo), 3), "width_um": round(sl[0], 3) if sl else None,
+                          "width_2um_out": round(out_sl[0], 3) if out_sl else None,
+                          "wrap_um": round((sl[0] - (_slice(s, mid_v) or (0, 0))[0]) / 2, 3) if sl else None})
+    out["electrode_landing"] = {"n": len(lands), "overlap_along_um": _med([x["overlap_along_um"] for x in lands]),
+                                "overlap_range_um": _rng([x["overlap_along_um"] for x in lands]),
+                                "width_um": _med([x["width_um"] for x in lands]),
+                                "width_range_um": _rng([x["width_um"] for x in lands]),
+                                "wrap_um": _med([x["wrap_um"] for x in lands]),
+                                "width_2um_out": _med([x["width_2um_out"] for x in lands])}
+    teeth = [r["teeth_top"] for r in full] + [r["teeth_bottom"] for r in full]
+    out["serration"] = {"teeth": _med([t["teeth"] for t in teeth]), "depth_um": _med([t["depth_um"] for t in teeth if t["teeth"] > 1]),
+                        "pitch_um": _med([t["pitch_um"] for t in teeth])}
+    # --- the Hall-bar etch square and the region the board etch keeps
+    tips_hi = max(_vspan(s)[1] for s in strips) if strips else 0.0
+    tips_lo = min(_vspan(s)[0] for s in strips) if strips else 0.0
+    left = min(s.bbox().left for s in strips) * DBU if strips else 0.0
+    right = max(s.bbox().right for s in strips) * DBU if strips else 0.0
+    out["hallbar_square"] = {"area_um2": round(square.area() * DBU * DBU, 2),
+                             "beyond_strips_um": {"top": round(hb_box.top * DBU - tips_hi, 3), "bottom": round(tips_lo - hb_box.bottom * DBU, 3),
+                                                  "left": round(left - hb_box.left * DBU, 3), "right": round(hb_box.right * DBU - right, 3)}}
+    kept = None
+    if not l9.is_empty() and not (l9 & square).is_empty():
+        kept = l9
+    out["kept_is_layer9"] = kept is not None
+    if kept is not None:
+        kb = (kept & kdb.Region(kdb.Box(_dbu(left - 5), _dbu(tips_lo - 5), _dbu(right + 5), _dbu(tips_hi + 5)))).bbox()
+        out["kept"] = {"area_um2": round(kept.area() * DBU * DBU, 2),
+                       "square_minus_kept_um2": round((square - kept).area() * DBU * DBU, 2),
+                       "square_beyond_kept_um": round((square - kept).area() / max(square.perimeter(), 1) * DBU, 3),
+                       "kept_minus_square_um2": round((kept - square).area() * DBU * DBU, 2),
+                       "beyond_strips_um": {"top": round(kb.top * DBU - tips_hi, 3), "bottom": round(tips_lo - kb.bottom * DBU, 3)}}
+        if not tg.is_empty():
+            outside = (tg - square).merged()
+            if not outside.is_empty():
+                # margin of the kept strip round the top-gate lead: half its width minus half the lead's
+                kw, _kl = _strip((kept - square).merged())
+                out["kept"]["strip_width_um"] = round(kw, 3)
+                out["kept"]["tg_lead_outside_kept_um2"] = round((tg - kept).area() * DBU * DBU, 3)
+    else:
+        out["layer9"] = {"area_um2": round(l9.area() * DBU * DBU, 3), "bbox_um": [_um(l9.bbox().left), _um(l9.bbox().bottom),
+                                                                                   _um(l9.bbox().right), _um(l9.bbox().top)],
+                         "on_top_gate_um2": round((l9 & tg).area() * DBU * DBU, 3),
+                         "on_electrodes_um2": round((l9 & el).area() * DBU * DBU, 3)}
+    # --- board etch
+    pieces = list(be.each())
+    dists = []
+    for p in pieces:
+        c = p.bbox().center()
+        dists.append(math.hypot(c.x * DBU - mid_u, c.y * DBU - v0))
+    out["board_etch"] = {"pieces": len(pieces), "area_um2": round(be.area() * DBU * DBU, 1),
+                         "farthest_piece_um": round(max(dists), 1) if dists else None,
+                         "over_hallbar_square_um2": round((be & square).area() * DBU * DBU, 3)}
+    # --- electrodes near the device
+    near = el & _box(mid_u, v0, 30.0)
+    np_ = [kdb.Region(p) for p in near.merged().each()]
+    out["electrodes"] = {"n": el.count(), "spacing_near_device_um": _rng(_electrode_spacing(np_)),
+                         "spacing_median_um": _med(_electrode_spacing(np_)),
+                         "on_bottom_gate": sum(1 for p in el.each() if not (kdb.Region(p) & bg).is_empty())}
+    bg_el = [p for p in el.each() if not (kdb.Region(p) & bg).is_empty()]
+    if bg_el:
+        ov = (kdb.Region(bg_el[0]) & bg).bbox()
+        out["bottom_gate"]["electrode_at_u_um"] = [_um(ov.left), _um(ov.right)]
+        out["bottom_gate"]["electrode_overlap_um2"] = round((kdb.Region(bg_el[0]) & bg).area() * DBU * DBU, 2)
+    return out
+
+
+# ====================================================================== the lab's flake layouts in PowerPoint (MATTG batch 2)
+def read_layout_slides(pptx_path: str | Path) -> list[dict]:
+    """The lab's flake layouts as drawn in PowerPoint (``Gr device training/2026-09-26/MATTG2.pptx``, read only): per slide
+    {"index", "texts", "pictures": [{"media", "image" (BGR array), "off", "ext", "rot", "alpha"}], "shapes": [{"color",
+    "points"}]} in slide units (EMU, y down). Pictures: the flake photos, placed and turned (``rot`` clockwise, degrees) as
+    the lab overlaid them; shapes: the free-form outlines drawn on them (the graphene pieces at their stacked places).
+    No python-pptx needed (the file is a zip of XML)."""
+    import re
+    import zipfile
+
+    import cv2
+    import numpy as np
+    out = []
+    with zipfile.ZipFile(pptx_path) as z:
+        names = sorted((n for n in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", n)),
+                       key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+        for name in names:
+            x = z.read(name).decode("utf-8")
+            idx = int(re.search(r"(\d+)\.xml$", name).group(1))
+            rel_name = f"ppt/slides/_rels/slide{idx}.xml.rels"
+            rels = dict(re.findall(r'Id="(rId\d+)"[^>]*Target="([^"]+)"', z.read(rel_name).decode("utf-8"))) \
+                if rel_name in z.namelist() else {}
+            slide = {"index": idx, "texts": [], "pictures": [], "shapes": []}
+            for sp in re.findall(r"<p:(?:pic|sp)>.*?</p:(?:pic|sp)>", x, re.S):
+                texts = re.findall(r"<a:t>([^<]*)</a:t>", sp)
+                slide["texts"] += [t for t in texts if t.strip()]
+                xf = re.search(r'<a:xfrm( rot="(-?\d+)")?[^>]*><a:off x="(-?\d+)" y="(-?\d+)"/><a:ext cx="(\d+)" cy="(\d+)"', sp)
+                if not xf:
+                    continue
+                rot = int(xf.group(2) or 0) / 60000.0
+                ox, oy, cx, cy = (int(g) for g in xf.groups()[2:])
+                emb = re.search(r'r:embed="(rId\d+)"', sp)
+                if emb and emb.group(1) in rels:
+                    media = "ppt/" + rels[emb.group(1)].replace("../", "")
+                    img = cv2.imdecode(np.frombuffer(z.read(media), np.uint8), cv2.IMREAD_COLOR)
+                    a = re.search(r'alphaModFix amt="(\d+)"', sp)
+                    slide["pictures"].append({"media": media.split("/")[-1], "image": img, "off": (ox, oy), "ext": (cx, cy),
+                                              "rot": rot, "alpha": int(a.group(1)) / 1e5 if a else 1.0})
+                    continue
+                pm = re.search(r'<a:path w="(\d+)" h="(\d+)"[^>]*>(.*?)</a:path>', sp, re.S)
+                if pm and not texts:
+                    w, h = int(pm.group(1)), int(pm.group(2))
+                    pts = [(int(a), int(b)) for a, b in re.findall(r'<a:pt x="(-?\d+)" y="(-?\d+)"', pm.group(3))]
+                    col = re.search(r"<a:ln[^>]*>.*?srgbClr val=\"(\w+)\"", sp, re.S)
+                    if len(pts) >= 3 and w and h:
+                        slide["shapes"].append({"color": col.group(1) if col else "",
+                                                "points": [(ox + px / w * cx, oy + py / h * cy) for px, py in pts]})
+            out.append(slide)
+    return out
+
+
+def picture_to_slide(pic: dict, pts_px) -> list[tuple[float, float]]:
+    """Pixel points of a slide picture → slide units (EMU, y down): scaled to the picture's box, turned about its middle."""
+    H, W = pic["image"].shape[:2]
+    cx, cy = pic["ext"]
+    ox, oy = pic["off"]
+    a = math.radians(pic["rot"])
+    c, s = math.cos(a), math.sin(a)
+    out = []
+    for x, y in pts_px:
+        ex, ey = x * cx / W - cx / 2, y * cy / H - cy / 2
+        out.append((ox + cx / 2 + c * ex - s * ey, oy + cy / 2 + s * ex + c * ey))
+    return out

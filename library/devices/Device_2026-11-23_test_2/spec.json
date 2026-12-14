@@ -1,0 +1,1541 @@
+{
+  "schema": "ustack.device/1",
+  "id": "aa7e2066aba8",
+  "name": "Device 2026-11-23 test 2",
+  "family": "xu_tmd",
+  "template_id": "xu_tmd",
+  "description": "Xiaodong Xu (UW) structure: the bottom gate (graphite + hBN) is stacked first, Pt Hall-bar contacts are written on it, the TMD is dropped onto the Pt together with a thin hBN that carries the contact gates, and an hBN/graphite/hBN top gate is transferred last.",
+  "created": "2026-11-23T14:32:25",
+  "modified": "2026-11-23T14:35:30",
+  "layers_order": "bottom_to_top",
+  "layers": [
+    {
+      "uid": "S0",
+      "name": "Substrate",
+      "material": "SiO2_285_resistive_Si",
+      "function": "substrate",
+      "thickness_nm": {
+        "value": 285.0,
+        "source": "material"
+      },
+      "pieces": 1,
+      "notes": "Choose 285 nm SiO2 on doped Si (usable as a global back gate) or on resistive Si."
+    },
+    {
+      "uid": "BG",
+      "name": "Graphite bottom gate",
+      "material": "graphite",
+      "function": "bottom_gate",
+      "thickness_nm": {
+        "value": 3.0,
+        "source": "auto",
+        "note": "lab design thickness for graphite:bottom_gate"
+      },
+      "width_um": {
+        "value": 8.0,
+        "source": "auto",
+        "note": "probe span + gate margin 2 µm + extra (BG larger than TG)"
+      },
+      "length_um": {
+        "value": 11.2,
+        "source": "auto",
+        "note": "probe span + gate margin 2 µm + extra (BG larger than TG)"
+      },
+      "pieces": 1,
+      "notes": "Few-layer graphite; thickness not stated in the papers.",
+      "image": {
+        "angle_deg": 0.0,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/BG_Stack 1 graphite back gate.png",
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            650.5,
+            392.0
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -69.1800088235294,
+        "y": 47.8197
+      },
+      "outline": [
+        [
+          -49.747658823529406,
+          28.835099999999997
+        ],
+        [
+          -47.59845882352941,
+          25.70085
+        ],
+        [
+          -40.524008823529414,
+          22.3875
+        ],
+        [
+          -31.658558823529408,
+          15.85035
+        ],
+        [
+          -26.64375882352941,
+          9.850499999999998
+        ],
+        [
+          -4.524908823529414,
+          -7.343100000000002
+        ],
+        [
+          0.4898911764705891,
+          -12.089249999999996
+        ],
+        [
+          34.60844117647058,
+          -39.5811
+        ],
+        [
+          41.32469117647058,
+          -47.19285
+        ],
+        [
+          56.637741176470584,
+          -47.19285
+        ],
+        [
+          53.234841176470596,
+          -37.7901
+        ],
+        [
+          46.070841176470594,
+          -26.5068
+        ],
+        [
+          32.28014117647058,
+          -15.044399999999998
+        ],
+        [
+          -2.6443588235294104,
+          19.253249999999998
+        ],
+        [
+          -14.912708823529407,
+          32.50665
+        ],
+        [
+          -21.987158823529413,
+          38.8647
+        ],
+        [
+          -24.40500882352941,
+          39.49155
+        ]
+      ]
+    },
+    {
+      "uid": "BBN",
+      "name": "Bottom hBN",
+      "material": "hBN",
+      "function": "bottom_gate_dielectric",
+      "thickness_nm": {
+        "value": 15.0,
+        "source": "auto",
+        "note": "lab design thickness for hBN:bottom_gate_dielectric"
+      },
+      "width_um": {
+        "value": 12.4,
+        "source": "auto",
+        "note": "larger than the middle hBN and the TMD (Xu rule)"
+      },
+      "length_um": {
+        "value": 14.8,
+        "source": "auto",
+        "note": "larger than the middle hBN and the TMD (Xu rule)"
+      },
+      "pieces": 1,
+      "role": "bottom_hbn",
+      "notes": "Lab rule: larger than the middle hBN and the TMD (the Pt contacts are written on it).",
+      "image": {
+        "angle_deg": 0.0,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/BBN_Stack 1 Bottom hBN.png",
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            967.2,
+            399.4
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -81.27728571428571,
+        "y": 39.65146071428571
+      },
+      "outline": [
+        [
+          -67.7552357142857,
+          4.279210714285715
+        ],
+        [
+          -67.93433571428571,
+          1.9509107142857163
+        ],
+        [
+          -44.74088571428571,
+          -25.80958928571429
+        ],
+        [
+          -44.83043571428571,
+          -27.15283928571429
+        ],
+        [
+          -43.57673571428571,
+          -27.24238928571428
+        ],
+        [
+          -29.338285714285714,
+          -44.79418928571429
+        ],
+        [
+          -27.45773571428571,
+          -48.286639285714294
+        ],
+        [
+          -26.741335714285718,
+          -50.97313928571429
+        ],
+        [
+          -27.368185714285715,
+          -53.74918928571427
+        ],
+        [
+          -26.11448571428571,
+          -55.361089285714286
+        ],
+        [
+          -23.069785714285715,
+          -55.361089285714286
+        ],
+        [
+          -23.696635714285712,
+          -53.83873928571428
+        ],
+        [
+          -6.950785714285715,
+          -51.42088928571429
+        ],
+        [
+          6.39216428571428,
+          -48.10753928571428
+        ],
+        [
+          22.690264285714285,
+          -50.346289285714285
+        ],
+        [
+          41.943514285714286,
+          -55.361089285714286
+        ],
+        [
+          48.03291428571428,
+          -55.361089285714286
+        ],
+        [
+          45.435964285714284,
+          -38.34658928571429
+        ],
+        [
+          34.779514285714285,
+          17.263960714285712
+        ],
+        [
+          34.68996428571428,
+          20.75641071428571
+        ],
+        [
+          33.97356428571429,
+          22.010110714285712
+        ],
+        [
+          31.734814285714293,
+          23.084710714285713
+        ],
+        [
+          28.60056428571429,
+          27.204010714285708
+        ],
+        [
+          29.316964285714285,
+          27.920410714285715
+        ],
+        [
+          31.466164285714278,
+          27.02491071428571
+        ],
+        [
+          31.01841428571428,
+          30.427810714285712
+        ],
+        [
+          29.316964285714285,
+          30.06961071428571
+        ],
+        [
+          29.764714285714284,
+          31.77106071428571
+        ],
+        [
+          27.346864285714275,
+          32.30836071428571
+        ],
+        [
+          23.138014285714284,
+          35.711260714285714
+        ],
+        [
+          22.690264285714285,
+          34.45756071428571
+        ],
+        [
+          19.287364285714276,
+          38.03956071428571
+        ],
+        [
+          17.40681428571429,
+          38.48731071428571
+        ],
+        [
+          12.750214285714286,
+          37.68136071428571
+        ],
+        [
+          7.466764285714287,
+          32.666560714285716
+        ],
+        [
+          4.7802642857142885,
+          33.02476071428571
+        ],
+        [
+          -5.517985714285711,
+          30.248710714285714
+        ],
+        [
+          -14.114785714285714,
+          33.74116071428571
+        ],
+        [
+          -17.249035714285714,
+          37.41271071428571
+        ],
+        [
+          -22.353385714285714,
+          39.65146071428571
+        ],
+        [
+          -35.51723571428571,
+          39.65146071428571
+        ],
+        [
+          -59.69573571428571,
+          14.667010714285713
+        ]
+      ]
+    },
+    {
+      "uid": "PT",
+      "name": "Pt Hall-bar contacts",
+      "material": "Pt/Ti",
+      "function": "hall_bar_contacts",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Ti",
+          "thickness_nm": {
+            "value": 5.0,
+            "source": "auto",
+            "note": "lab design thickness for Pt/Ti:hall_bar_contacts:Ti"
+          }
+        },
+        {
+          "metal": "Pt",
+          "thickness_nm": {
+            "value": 25.0,
+            "source": "auto",
+            "suggested": 8.0,
+            "suggested_source": "H. Park et al., arXiv:2406.09591 (2024), Methods",
+            "note": "lab design thickness for Pt/Ti:hall_bar_contacts:Pt"
+          }
+        }
+      ],
+      "role": "prepattern_contacts",
+      "notes": "Lab metal list has Ti/Pt; set the Ti thickness (0 if none).",
+      "literature": "Pt 8 nm by e-beam evaporation on the BG stack, no adhesion layer stated; contact-mode AFM clean, Pt RMS < 300 pm (Park 2024)."
+    },
+    {
+      "uid": "TMD1",
+      "name": "WSe2 (half 1)",
+      "material": "WSe2",
+      "function": "device_layer",
+      "layer_count": {
+        "value": 1.0,
+        "source": "user",
+        "suggested": 1,
+        "suggested_source": "monolayer, tear/cut-and-stack"
+      },
+      "width_um": {
+        "value": 7.2,
+        "source": "auto",
+        "note": "Hall-bar footprint"
+      },
+      "length_um": {
+        "value": 9.6,
+        "source": "auto",
+        "note": "Hall-bar footprint"
+      },
+      "pieces": 2,
+      "role": "tmd",
+      "notes": "One monolayer cut in half with an AFM tip; this is the first half.",
+      "literature": "Xu group: MoTe2 monolayer cut with an AFM tip in an Ar glovebox (Park 2023/2024).",
+      "image": {
+        "angle_deg": 0.0,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/TMD1_WSe2 Stack 1 cutted.png",
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            939.7,
+            577.4
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -78.65304428571429,
+        "y": 47.05724571428571
+      },
+      "outline": [
+        [
+          9.016405714285707,
+          5.864245714285714
+        ],
+        [
+          8.747755714285717,
+          6.043345714285712
+        ],
+        [
+          6.240355714285715,
+          6.043345714285712
+        ],
+        [
+          4.897105714285714,
+          5.7746957142857145
+        ],
+        [
+          3.8225057142857173,
+          5.7746957142857145
+        ],
+        [
+          2.927005714285717,
+          6.401545714285714
+        ],
+        [
+          2.747905714285719,
+          7.117945714285716
+        ],
+        [
+          2.1210557142857107,
+          7.117945714285716
+        ],
+        [
+          1.6733057142857115,
+          7.386595714285711
+        ],
+        [
+          0.7778057142857113,
+          7.386595714285711
+        ],
+        [
+          -0.2967942857142871,
+          7.117945714285716
+        ],
+        [
+          -0.2967942857142871,
+          6.043345714285712
+        ],
+        [
+          -0.834094285714281,
+          5.7746957142857145
+        ],
+        [
+          -12.296494285714282,
+          4.162795714285712
+        ],
+        [
+          -13.281544285714286,
+          3.894145714285711
+        ],
+        [
+          -13.191994285714284,
+          2.8195457142857183
+        ],
+        [
+          -12.744244285714283,
+          2.282245714285714
+        ],
+        [
+          -12.654694285714289,
+          -5.150404285714288
+        ],
+        [
+          -12.386044285714286,
+          -6.314554285714289
+        ],
+        [
+          -12.296494285714282,
+          -9.627904285714287
+        ],
+        [
+          -12.117394285714283,
+          -9.986104285714283
+        ],
+        [
+          -12.027844285714291,
+          -11.150254285714285
+        ],
+        [
+          -10.505494285714283,
+          -11.150254285714285
+        ],
+        [
+          -9.968194285714288,
+          -10.971154285714288
+        ],
+        [
+          5.7030557142857115,
+          -8.732404285714287
+        ],
+        [
+          6.509005714285716,
+          -8.732404285714287
+        ],
+        [
+          7.762705714285713,
+          -8.374204285714281
+        ],
+        [
+          7.94180571428572,
+          -8.195104285714283
+        ],
+        [
+          8.83730571428572,
+          -5.687704285714281
+        ],
+        [
+          9.105955714285713,
+          -3.6280542857142892
+        ],
+        [
+          9.016405714285707,
+          -1.9266042857142835
+        ],
+        [
+          9.285055714285718,
+          0.043495714285714415
+        ],
+        [
+          9.285055714285718,
+          3.1777457142857144
+        ],
+        [
+          9.105955714285713,
+          4.073245714285715
+        ],
+        [
+          9.374605714285703,
+          5.326945714285715
+        ]
+      ]
+    },
+    {
+      "uid": "TMD2",
+      "name": "WSe2 (half 2, twisted)",
+      "material": "WSe2",
+      "function": "device_layer",
+      "layer_count": {
+        "value": 1.0,
+        "source": "user",
+        "suggested": 1,
+        "suggested_source": "monolayer"
+      },
+      "width_um": {
+        "value": 7.2,
+        "source": "auto",
+        "note": "Hall-bar footprint"
+      },
+      "length_um": {
+        "value": 9.6,
+        "source": "auto",
+        "note": "Hall-bar footprint"
+      },
+      "twist_deg": {
+        "value": 4.0,
+        "source": "user"
+      },
+      "pieces": 1,
+      "role": "tmd",
+      "notes": "Second half, rotated by the twist angle.",
+      "image": {
+        "angle_deg": 4.000000000000001,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/TMD2_WSe2 Stack 1 cutted.png",
+        "placed": true,
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            667.4,
+            620.8
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -81.88792460881466,
+        "y": 41.582135809368395
+      },
+      "outline": [
+        [
+          -16.02674734651994,
+          2.2009486993142957
+        ],
+        [
+          -16.766389001021224,
+          2.5083026043270706
+        ],
+        [
+          -22.94465894338949,
+          0.9990518202528165
+        ],
+        [
+          -26.679735185718116,
+          -0.788197577283043
+        ],
+        [
+          -28.875551549894574,
+          -1.48035604708231
+        ],
+        [
+          -29.820721864260292,
+          -2.085060825748556
+        ],
+        [
+          -31.409955280202745,
+          -2.4654968678790112
+        ],
+        [
+          -32.265793733867696,
+          -3.0639549543214883
+        ],
+        [
+          -32.84738991320656,
+          -3.733004824793362
+        ],
+        [
+          -34.16238105482292,
+          -4.18403265095322
+        ],
+        [
+          -34.928887647787114,
+          -4.776244045171907
+        ],
+        [
+          -37.15344711999424,
+          -7.624860556237159
+        ],
+        [
+          -37.926200405182215,
+          -8.127740089755072
+        ],
+        [
+          -39.178724624560715,
+          -9.47208652292261
+        ],
+        [
+          -41.396425221023534,
+          -16.27004498149298
+        ],
+        [
+          -42.17730336800305,
+          -17.94048539634465
+        ],
+        [
+          -42.75265285511813,
+          -18.69886712751729
+        ],
+        [
+          -43.27802880444292,
+          -20.17190374429608
+        ],
+        [
+          -43.25304203554777,
+          -20.52923118709915
+        ],
+        [
+          -42.35972342854009,
+          -20.466764264861283
+        ],
+        [
+          -41.159050916519654,
+          -19.664655688122124
+        ],
+        [
+          -40.27822569395955,
+          -19.42352504448273
+        ],
+        [
+          -37.11662076917825,
+          -17.137764636084988
+        ],
+        [
+          -30.830278889437857,
+          -15.890262741889245
+        ],
+        [
+          -28.538883972336833,
+          -15.281189440566962
+        ],
+        [
+          -21.60847899101971,
+          -14.257956282907017
+        ],
+        [
+          -13.656065219083658,
+          -12.445107932955501
+        ],
+        [
+          -13.151307515997999,
+          -11.960968476108945
+        ],
+        [
+          -13.170047592669363,
+          -11.692972894006644
+        ],
+        [
+          -13.558608496591361,
+          -11.271300359397948
+        ],
+        [
+          -13.714775802186011,
+          -9.03800384187877
+        ],
+        [
+          -13.962153138049203,
+          -8.067846758617911
+        ],
+        [
+          -14.153310243898304,
+          -7.901676421663943
+        ],
+        [
+          -14.030866752510846,
+          -7.085196290909465
+        ],
+        [
+          -14.323849103508294,
+          -6.74660892477776
+        ],
+        [
+          -14.238885765463564,
+          -5.39413762981868
+        ],
+        [
+          -14.606828423146453,
+          -3.9835679352777618
+        ],
+        [
+          -14.596825391787135,
+          -1.5591143119094752
+        ],
+        [
+          -14.89605443500838,
+          -1.131195085076989
+        ],
+        [
+          -15.361453815183566,
+          -0.8944329640936246
+        ],
+        [
+          -15.762508103553145,
+          -0.2940967080834014
+        ],
+        [
+          -15.640064612165688,
+          0.5223834226710835
+        ],
+        [
+          -15.831221718014802,
+          0.6885537596250373
+        ]
+      ]
+    },
+    {
+      "uid": "MBN",
+      "name": "Middle hBN (thin, contact-gate dielectric)",
+      "material": "hBN",
+      "function": "contact_gate_dielectric",
+      "thickness_nm": {
+        "value": 10.0,
+        "source": "auto",
+        "note": "lab design thickness for hBN:contact_gate_dielectric"
+      },
+      "width_um": {
+        "value": 10.8,
+        "source": "auto",
+        "note": "TMD + 1 µm margin (Xu rule) + hBN margin"
+      },
+      "length_um": {
+        "value": 13.2,
+        "source": "auto",
+        "note": "TMD + 1 µm margin (Xu rule) + hBN margin"
+      },
+      "pieces": 1,
+      "role": "middle_hbn",
+      "notes": "Lab rule: thin; edge ≥ 1 µm beyond every TMD edge so the contact gates sit on hBN.",
+      "literature": "'a thin BN as the contact gate dielectric' (Park 2024); thickness not stated.",
+      "image": {
+        "angle_deg": 0.0,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/MBN_Stack 1 Middle hBN.png",
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            912.1,
+            541.3
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -65.38527692307692,
+        "y": 38.84059038461538
+      },
+      "outline": [
+        [
+          -29.65482692307692,
+          3.5578903846153853
+        ],
+        [
+          -28.22202692307692,
+          -0.11365961538461455
+        ],
+        [
+          -13.356726923076916,
+          -10.232809615384616
+        ],
+        [
+          -7.267326923076927,
+          -13.187959615384617
+        ],
+        [
+          -6.371826923076926,
+          -13.993909615384613
+        ],
+        [
+          -5.297226923076919,
+          -13.90435961538461
+        ],
+        [
+          -5.028576923076927,
+          -14.710309615384617
+        ],
+        [
+          -4.043526923076922,
+          -14.083459615384617
+        ],
+        [
+          -3.7748769230769215,
+          -14.799859615384609
+        ],
+        [
+          -3.3271269230769205,
+          -14.799859615384609
+        ],
+        [
+          -3.0584769230769195,
+          -14.262559615384616
+        ],
+        [
+          -2.5211769230769248,
+          -14.441659615384612
+        ],
+        [
+          -2.252526923076924,
+          -15.068509615384611
+        ],
+        [
+          -1.8047769230769228,
+          -14.441659615384612
+        ],
+        [
+          -1.0883769230769218,
+          -15.068509615384611
+        ],
+        [
+          -0.551076923076927,
+          -14.531209615384618
+        ],
+        [
+          3.7473230769230743,
+          -14.889409615384613
+        ],
+        [
+          4.7323730769230785,
+          -15.964009615384612
+        ],
+        [
+          6.075623076923078,
+          -18.82960961538461
+        ],
+        [
+          7.777073076923074,
+          -20.262409615384612
+        ],
+        [
+          18.164873076923076,
+          -16.85950961538461
+        ],
+        [
+          25.77662307692307,
+          -13.45660961538461
+        ],
+        [
+          41.35832307692308,
+          -7.277659615384614
+        ],
+        [
+          42.70157307692308,
+          -7.098559615384616
+        ],
+        [
+          45.38807307692308,
+          -5.576209615384618
+        ],
+        [
+          45.20897307692307,
+          -4.94935961538461
+        ],
+        [
+          41.35832307692308,
+          -5.307559615384616
+        ],
+        [
+          41.08967307692307,
+          -4.680709615384618
+        ],
+        [
+          38.85092307692307,
+          -4.053859615384615
+        ],
+        [
+          35.17937307692306,
+          -2.173309615384616
+        ],
+        [
+          27.030323076923082,
+          2.8414903846153834
+        ],
+        [
+          25.14977307692308,
+          3.5578903846153853
+        ],
+        [
+          15.926123076923076,
+          9.736840384615386
+        ],
+        [
+          8.941223076923077,
+          12.244240384615386
+        ],
+        [
+          1.8667730769230806,
+          13.587490384615387
+        ],
+        [
+          -1.2674769230769192,
+          14.662090384615384
+        ],
+        [
+          -12.103026923076921,
+          20.930590384615385
+        ],
+        [
+          -17.65512692307692,
+          22.094740384615385
+        ],
+        [
+          -22.31172692307692,
+          25.139440384615384
+        ],
+        [
+          -22.75947692307692,
+          25.04989038461538
+        ],
+        [
+          -22.31172692307692,
+          23.88574038461538
+        ],
+        [
+          -22.40127692307692,
+          22.542490384615384
+        ],
+        [
+          -21.237126923076918,
+          21.288790384615382
+        ],
+        [
+          -21.505776923076922,
+          18.064990384615385
+        ],
+        [
+          -21.147576923076926,
+          16.99039038461538
+        ],
+        [
+          -21.774426923076923,
+          16.363540384615384
+        ],
+        [
+          -23.02812692307692,
+          16.094890384615383
+        ],
+        [
+          -23.296776923076923,
+          13.587490384615387
+        ],
+        [
+          -24.99822692307692,
+          12.423340384615384
+        ],
+        [
+          -26.162376923076916,
+          10.990540384615388
+        ],
+        [
+          -26.52057692307692,
+          7.229440384615383
+        ],
+        [
+          -28.22202692307692,
+          6.154840384615385
+        ]
+      ]
+    },
+    {
+      "uid": "CG",
+      "name": "Pt contact gates",
+      "material": "Pt/Ti",
+      "function": "contact_gate",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Ti",
+          "thickness_nm": {
+            "value": 5.0,
+            "source": "auto",
+            "note": "lab design thickness for Pt/Ti:contact_gate:Ti"
+          }
+        },
+        {
+          "metal": "Pt",
+          "thickness_nm": {
+            "value": 30.0,
+            "source": "auto",
+            "suggested": 8.0,
+            "suggested_source": "H. Park et al., arXiv:2406.09591 (2024), Methods",
+            "note": "lab design thickness for Pt/Ti:contact_gate:Pt"
+          }
+        }
+      ],
+      "literature": "Pt (8 nm) contact gates by EBL + evaporation (Park 2024)."
+    },
+    {
+      "uid": "TBN",
+      "name": "hBN (top-gate dielectric)",
+      "material": "hBN",
+      "function": "top_gate_dielectric",
+      "thickness_nm": {
+        "value": 15.0,
+        "source": "auto",
+        "note": "lab design thickness for hBN:top_gate_dielectric"
+      },
+      "width_um": {
+        "value": 14.0,
+        "source": "auto",
+        "note": "covers every conducting flake + 1 × spacing"
+      },
+      "length_um": {
+        "value": 16.4,
+        "source": "auto",
+        "note": "covers every conducting flake + 1 × spacing"
+      },
+      "pieces": 1,
+      "role": "tg_hbn",
+      "image": {
+        "angle_deg": 0.0,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/TBN_Stack 1 Top hBN.png",
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            1056.2,
+            597.5
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -95.8185,
+        "y": 50.24840454545454
+      },
+      "outline": [
+        [
+          -23.283,
+          36.81590454545454
+        ],
+        [
+          -23.4621,
+          26.51765454545454
+        ],
+        [
+          -23.820299999999996,
+          24.816204545454543
+        ],
+        [
+          -23.90985,
+          19.44320454545454
+        ],
+        [
+          -24.357599999999998,
+          15.413454545454544
+        ],
+        [
+          -22.2084,
+          0.995904545454545
+        ],
+        [
+          -21.6711,
+          -0.16824545454545703
+        ],
+        [
+          -20.506949999999996,
+          -7.959095454545453
+        ],
+        [
+          -20.5965,
+          -9.033695454545452
+        ],
+        [
+          -19.521900000000002,
+          -11.541095454545454
+        ],
+        [
+          -18.268199999999997,
+          -12.705245454545455
+        ],
+        [
+          2.865600000000004,
+          -20.58564545454546
+        ],
+        [
+          10.119149999999987,
+          -19.779695454545454
+        ],
+        [
+          16.924949999999992,
+          -18.52599545454546
+        ],
+        [
+          17.104050000000004,
+          -18.078245454545456
+        ],
+        [
+          16.20855,
+          -15.033545454545449
+        ],
+        [
+          16.566749999999995,
+          -13.869395454545456
+        ],
+        [
+          18.089100000000006,
+          -13.24254545454545
+        ],
+        [
+          18.89505,
+          -11.541095454545454
+        ],
+        [
+          18.626399999999986,
+          -10.10829545454545
+        ],
+        [
+          16.83539999999999,
+          -8.31729545454545
+        ],
+        [
+          16.83539999999999,
+          -6.794945454545452
+        ],
+        [
+          15.850350000000002,
+          -5.5412454545454555
+        ],
+        [
+          14.686199999999996,
+          -5.093495454545456
+        ],
+        [
+          12.626549999999998,
+          -5.362145454545459
+        ],
+        [
+          11.910149999999991,
+          -4.645745454545457
+        ],
+        [
+          11.73105,
+          -2.5860954545454553
+        ],
+        [
+          9.940050000000003,
+          -0.2577954545454513
+        ],
+        [
+          7.790850000000006,
+          4.667454545454548
+        ],
+        [
+          7.432649999999992,
+          6.548004545454543
+        ],
+        [
+          2.5969499999999925,
+          20.696904545454544
+        ],
+        [
+          0.6268500000000046,
+          28.04000454545454
+        ],
+        [
+          -22.656150000000004,
+          36.81590454545454
+        ]
+      ]
+    },
+    {
+      "uid": "TG",
+      "name": "Graphite top gate",
+      "material": "graphite",
+      "function": "top_gate",
+      "thickness_nm": {
+        "value": 3.0,
+        "source": "auto",
+        "note": "lab design thickness for graphite:top_gate"
+      },
+      "width_um": {
+        "value": 6.4,
+        "source": "auto",
+        "note": "probe span + gate margin 2 µm"
+      },
+      "length_um": {
+        "value": 9.6,
+        "source": "auto",
+        "note": "probe span + gate margin 2 µm"
+      },
+      "pieces": 1,
+      "image": {
+        "angle_deg": 22.08989848277361,
+        "mirror": false,
+        "objective": "100x",
+        "opacity": 0.6,
+        "path": "/Users/bowieyang/Desktop/Princeton/Uri Lab/UStack/library/devices/Device_2026-11-23/images/TG_Stack 1 graphite top gate.png",
+        "placed": true,
+        "trace": {
+          "how": "auto",
+          "mode": "flake",
+          "seed_px": [
+            405.7,
+            415.3
+          ]
+        },
+        "um_per_px": 0.08453097345132743,
+        "visible": true,
+        "x": -70.67843974794359,
+        "y": -2.6546198619799064
+      },
+      "outline": [
+        [
+          -37.188729887540056,
+          -32.06939216521202
+        ],
+        [
+          -36.836343277080175,
+          -32.69952853082552
+        ],
+        [
+          -35.07578296536394,
+          -32.2749331807454
+        ],
+        [
+          24.17910253029817,
+          -33.25702798318138
+        ],
+        [
+          53.07226566416582,
+          -31.581658277799704
+        ],
+        [
+          78.49952010441903,
+          -28.51025544959184
+        ],
+        [
+          93.95987278586432,
+          -27.551061533937624
+        ],
+        [
+          93.15164268688625,
+          -25.559623674724854
+        ],
+        [
+          55.660901644490444,
+          -20.576704247619976
+        ],
+        [
+          5.551491855125216,
+          -16.1728274780602
+        ],
+        [
+          -32.255531427920346,
+          -11.124983658393173
+        ],
+        [
+          -34.14836864044689,
+          -11.699908094188675
+        ]
+      ]
+    },
+    {
+      "uid": "LEADS",
+      "name": "Cr/Au leads",
+      "material": "Au/Cr",
+      "function": "leads",
+      "pieces": 1,
+      "metal_parts": [
+        {
+          "metal": "Cr",
+          "thickness_nm": {
+            "value": 5.0,
+            "source": "auto",
+            "suggested": 5.0,
+            "suggested_source": "H. Park et al., arXiv:2406.09591 (2024), Methods",
+            "note": "lab design thickness for Au/Cr:leads:Cr"
+          }
+        },
+        {
+          "metal": "Au",
+          "thickness_nm": {
+            "value": 70.0,
+            "source": "auto",
+            "suggested": 70.0,
+            "suggested_source": "H. Park et al., arXiv:2406.09591 (2024), Methods",
+            "note": "lab design thickness for Au/Cr:leads:Au"
+          }
+        }
+      ],
+      "literature": "'Cr/Au (5/70 nm) connecting electrodes' (Park 2024)."
+    }
+  ],
+  "pattern": "hall_bar",
+  "hall_bar": {
+    "channel_width_um": {
+      "value": 2.4,
+      "source": "auto",
+      "note": "3 × arm width"
+    },
+    "channel_length_um": {
+      "value": 4.8,
+      "source": "auto",
+      "note": "1 × probe pitch 4.8 µm (2 × channel width, ≥ arm width + spacing)"
+    },
+    "n_probe_pairs": {
+      "value": 2.0,
+      "source": "auto",
+      "note": "preset (2 = minimum for four-probe Rxx and Rxy)"
+    },
+    "arm_width_um": {
+      "value": 0.8,
+      "source": "auto",
+      "note": "electrode width target 0.8 µm"
+    },
+    "arm_length_um": {
+      "value": 2.4,
+      "source": "auto",
+      "note": "no gate to clear: preset × channel width"
+    },
+    "sd_extension_um": {
+      "value": 2.4,
+      "source": "auto",
+      "note": "source/drain style automatic: fits straight (2.4 µm: no gate to clear: preset × channel width) and bent (2 µm) contacts"
+    },
+    "sd_style": "auto"
+  },
+  "contact_scheme": "prepatterned_bottom",
+  "pattern_params": {
+    "cg_inner_um": {
+      "value": 0.8,
+      "source": "auto",
+      "note": "preset × electrode spacing"
+    },
+    "cg_outer_um": {
+      "value": 0.8,
+      "source": "auto",
+      "note": "preset × electrode spacing"
+    },
+    "cg_side_um": {
+      "value": 0.8,
+      "source": "auto",
+      "note": "preset × electrode spacing"
+    },
+    "pt_overlap_um": null,
+    "sg_gap_um": null,
+    "tg_length_um": null,
+    "tg_overhang_um": null
+  },
+  "gate_limits_V": {
+    "BG": null,
+    "CG": null,
+    "TG": null
+  },
+  "requirements": [],
+  "references": [
+    {
+      "cite": "H. Park et al., arXiv:2406.09591 (2024), Methods",
+      "url": "https://arxiv.org/abs/2406.09591"
+    },
+    {
+      "cite": "H. Park et al., Nature 622, 74 (2023), arXiv:2308.02657, Methods",
+      "url": "https://arxiv.org/abs/2308.02657"
+    }
+  ],
+  "process": [
+    "PC dry transfer: pick up the bottom hBN, then the graphite bottom gate; release onto the Si chip.",
+    "EBL + e-beam evaporation of the Pt Hall-bar contacts on the BG stack; contact-mode AFM cleaning (Pt RMS < 300 pm).   [UStack Stage 2: prepattern contacts]",
+    "Cut the TMD monolayer with an AFM tip (MoTe2: Ar glovebox, O2/H2O < 0.1 ppm). Pick up the thin hBN, half 1, rotate, half 2; release onto the BG stack and Pt.",
+    "Wash, AFM-clean; EBL + evaporation of the Pt contact gates and the Cr/Au connecting electrodes; AFM-clean again.   [UStack Stage 2: contact gates + leads]",
+    "Transfer the hBN/graphite/hBN top gate."
+  ],
+  "ebl_steps": [
+    "hall_bars",
+    "contact_gate",
+    "electrodes"
+  ],
+  "stage2": {
+    "flow": {
+      "bondpads": "tWSe2 batch 1 chip",
+      "bondpads_file": null,
+      "steps": {},
+      "selected": [],
+      "order": [
+        "hall_bars",
+        "contact_gate",
+        "electrodes"
+      ],
+      "canvas_image": null,
+      "ui": {
+        "current": null,
+        "collapsed": [],
+        "hidden": [],
+        "view": null,
+        "tab": null,
+        "export_flakes": false,
+        "shown_plans": []
+      }
+    }
+  },
+  "history": [
+    {
+      "note": "Created from template 'xu_tmd'",
+      "time": "2026-11-23T14:32:25"
+    },
+    {
+      "time": "2026-11-23T14:35:30",
+      "note": "Saved"
+    }
+  ],
+  "validation": {
+    "ok": false,
+    "summary": "Not valid · 2 errors · 0 missing · 0 warnings",
+    "issues": [
+      {
+        "severity": "error",
+        "code": "xu_middle_margin",
+        "message": "Middle hBN (thin, contact-gate dielectric) must extend ≥ 1 µm beyond every edge of WSe2 (half 1) (traced outlines).",
+        "layer": "MBN",
+        "rule": "xu.middle_hbn_edge_margin_um",
+        "rule_status": "approved",
+        "where_um": [
+          [
+            -11.848,
+            -11.056
+          ],
+          [
+            -10.243,
+            -11.441
+          ],
+          [
+            -10.67,
+            -11.537
+          ],
+          [
+            -12.452,
+            -10.297
+          ],
+          [
+            -10.431,
+            -11.468
+          ],
+          [
+            -12.571,
+            -10.427
+          ]
+        ]
+      },
+      {
+        "severity": "error",
+        "code": "xu_middle_margin",
+        "message": "Middle hBN (thin, contact-gate dielectric) must extend ≥ 1 µm beyond every edge of WSe2 (half 2, twisted) (traced outlines).",
+        "layer": "MBN",
+        "rule": "xu.middle_hbn_edge_margin_um",
+        "rule_status": "approved",
+        "where_um": [
+          [
+            -28.81,
+            -10.197
+          ]
+        ]
+      }
+    ]
+  }
+}

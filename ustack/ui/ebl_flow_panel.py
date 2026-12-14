@@ -1,8 +1,9 @@
 """The Stage 2 tab: a workflow of EBL steps on one chip (see :mod:`ustack.ebl_flow`).
 
-Top: the bond-pad preset (saved once, reused). Then the steps in process order — Hall bars (finger
-array), contact gate, bottom gate, top gate, electrodes to the bond pads (drag a step or use the
-arrows to reorder them), and the classic graphene Hall-bar step. Every ticked step opens its own
+Top: the bond-pad preset (saved once, reused). Then the device's own EBL steps in process order
+(``ustack.ebl_steps``: e.g. Hall bars (finger array), contact gate, electrodes to the bond pads for a
+tWSe2 device; etch, metal top gate, Hall-bar contacts for graphene — Edit steps… adds / drops them, drag
+a step or use the arrows to reorder them). Every ticked step opens its own
 card (collapsible with the ^ at its top right): images of the sample up to this point (any of 5x /
 10x / 20x / 50x / 100x; at least one of 5x/10x/20x fixes the chip alignment), Align to bond pads,
 Locate flakes, the twisted region (Hall bars), Generate / Check / Export GDS. The card last used is
@@ -17,10 +18,15 @@ import math
 import shutil
 from pathlib import Path
 
+import numpy as np
+
 from .. import ebl_flow as ef
+from .. import ebl_steps
 from .. import geometry as geo
 from .. import imaging
+from .. import lut as lutmod
 from ..alignment import Similarity, fit_similarity
+from .. import bondpads as bpads
 from ..bondpads import ROLES, BondPads, list_presets, save_preset
 from ..config import MissingValues, apply_answers
 from ..gds_io import read_polygons
@@ -28,26 +34,47 @@ from ..scene3d import layer_color
 from .dialogs import MissingValuesDialog, PresetsDialog
 from .outline_window import OutlineDialog
 from .panels import IssueList
-from .stage2_panel import Stage2Panel
 from .style import (Banner, Card, CheckBox, ComboBox, Dialog, IconButton, PALETTE, Pill, QtCore, QtGui, QtWidgets, Slider, button,
                     clear_layout, label, scroll)
 from .widgets import AngleControl, CheckDelegate, NumberField, buttons_row, clickable_rows, modernize, open_file, row
 
 Qt = QtCore.Qt
-CLASSIC = "classic"
 LOCATE_MIN_MAG = 20.0          # flakes are looked for in 20x and finer images
 LOCATE_RADIUS_UM = 150.0       # … within this distance of the device site
 SHAPE_COLORS = {"prepattern_contacts": "#d4af37", "contact_gates": "#9575cd", "electrodes": "#e0883a", "bg_contacts": "#4db6ac",
-                "tg_contacts": "#7986cb", "top_gate": "#7986cb",
+                "tg_contacts": "#7986cb", "top_gate": "#7986cb", "bottom_gate": "#4db6ac", "hallbar_etch": "#e53935",
+                "board_etch": "#43a047",
+                "contacts": "#e0883a", "split_gates": "#9575cd",
                 **{purpose: "#e0883a" for purpose in ef.ELECTRODE_PURPOSES}}      # one metal, one GDS layer
-DEBRIS_COLORS = {"flake": "#ef6c00", "particle": "#ad1457", "bubble": "#2e7d32", "crack": "#00838f"}
+#: Dashed outlines of bubbles, cracks and stray flakes; stray flakes by their material (user, 2026-11-24: graphite red, hBN
+#: blue, any other flake green).
+DEBRIS_COLORS = {"flake:graphite": "#d32f2f", "flake:hbn": "#1565c0", "flake:other": "#2e7d32", "particle": "#ff8f00",
+                 "bubble": "#8e24aa", "crack": "#6d4c41"}
+
+
+def debris_style(d: dict) -> str:
+    """The DEBRIS_COLORS key of a feature: its kind, a stray flake with its material ('flake:graphite')."""
+    k = d.get("kind")
+    return f"flake:{d.get('material') if d.get('material') in ef.FLAKE_MATERIALS else 'other'}" if k == "flake" else k
+
+
+def debris_color(d: dict) -> str:
+    return DEBRIS_COLORS.get(debris_style(d), "#90a4ae")
 DEBRIS_HINTS = {
     "hall_bars": "Found in this step's aligned images after the flakes are located. The finger array is placed and its fingers "
                  "are ended to keep off the bubbles and cracks where it can (as many finger pairs as without them).",
     "contact_gate": "Found in this step's aligned images after the flakes are located. The comb and its bus leads keep off the "
                     "bubbles and cracks where they can.",
     "electrodes": "Found in this step's aligned images inside the bond-pad leads, after the flakes are located; the electrodes "
-                  "are routed round them."}
+                  "are routed round them.",
+    "board_etch": "Found in this step's aligned images after the flakes are located. The Hall-bar arms bend round the bubbles "
+                  "and cracks (or leave out a place); the stray flakes are etched away by the board etch.",
+    "contacts": "Found in this step's aligned images after the flakes are located; the contacts are routed round them (at most "
+                "one lead over a stray flake that may conduct)."}
+#: The bond-pad preset graphene metal-gate devices start with (user, 2026-12-09: the graphene test devices' chip).
+GR_CHIP = "MATTG batch 2 chip"
+#: Steps written on the bare chip: their card asks for no image, alignment or flake (user, 2026-12-09).
+BARE_CHIP_STEPS = ("metal_bottom_gate",)
 STATUS_TEXT = {"not started": "—", "images": "images", "generated": "generated", "exported": "exported ✓"}
 #: Widgets of a step card that the panel's methods use; they are bound to ``self`` for the card in use.
 CARD_ATTRS = ("step_card", "image_labels", "mirror", "align_banner", "flake_list", "fixed_angle", "max_pairs", "pill", "issues",
@@ -96,8 +123,6 @@ class EBLFlowPanel(QtWidgets.QWidget):
         self.shown_plans: set[str] = set()                   # Layers card: flakes not on the chip yet, shown where planned
         self._pending_view: dict | None = None               # the saved EBL view, applied on the first redraw after opening
         self._bp_cache: dict[str, BondPads] = {}
-        self.classic = Stage2Panel(app)
-        self.classic.active = False
         outer = QtWidgets.QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         self.stack = QtWidgets.QStackedWidget()
@@ -106,12 +131,6 @@ class EBLFlowPanel(QtWidgets.QWidget):
         self.lay.setContentsMargins(6, 0, 6, 6)
         self.lay.setSpacing(0)
         self.stack.addWidget(scroll(self.content))
-        classic_page = QtWidgets.QWidget()
-        cl = QtWidgets.QVBoxLayout(classic_page)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.addLayout(buttons_row(button("← EBL steps", lambda: self.select_step(None), None, "Back to the step list")))
-        cl.addWidget(self.classic, 1)
-        self.stack.addWidget(classic_page)
         outer.addWidget(self.stack)
         c = app.ebl_canvas
         c.wandClicked.connect(lambda *a: None)
@@ -131,7 +150,12 @@ class EBLFlowPanel(QtWidgets.QWidget):
         spec = self.app.spec
         self.flow = ef.Flow.of(spec) if spec is not None else ef.Flow()
         if self.flow.bondpads is None and list_presets():
-            self.flow.bondpads = list_presets()[0].name
+            names = [p.name for p in list_presets()]
+            if ef.gr_mode(self.flow) and GR_CHIP in names:    # graphene metal-gate devices: the chip of the lab's MATTG batch 2
+                self.flow.bondpads = GR_CHIP
+            else:
+                d = bpads.default_preset()               # the lab's default (Set as default), else the built-in chip
+                self.flow.bondpads = d.name if d is not None else names[0]
         self.images = {}
         ui = self.flow.ui or {}                          # the Stage 2 tab and the EBL canvas as they were saved
         self.current = ui.get("current") if ui.get("current") in self.flow.selected else None
@@ -204,6 +228,14 @@ class EBLFlowPanel(QtWidgets.QWidget):
                 self.redraw()
 
     def bondpads(self) -> BondPads | None:
+        if self.flow.bondpads_file:                      # this device's own bond pads (in its folder)
+            key = "file:" + self.flow.bondpads_file
+            if key not in self._bp_cache:
+                own = bpads.read_file(self.flow.bondpads_file)
+                if own is not None and own.gds.is_file():
+                    self._bp_cache[key] = own
+            if key in self._bp_cache:
+                return self._bp_cache[key]
         name = self.flow.bondpads
         if not name:
             return None
@@ -227,26 +259,52 @@ class EBLFlowPanel(QtWidgets.QWidget):
             return
         # bond pads
         bp_card = Card("Bond Pads", "The chip pattern every step is written on: bond pads + fan-out, markers, landing square. "
-                                    "Saved once as a preset.")
+                                    "A lab preset (the default one for new devices), or this device's own file.")
         self.bp_combo = ComboBox()
+        default = bpads.default_name() or (list_presets()[0].name if list_presets() else None)
         for b in list_presets():
-            self.bp_combo.addItem(b.name + ("" if not b.builtin else "  (built in)"), b.name)
-        i = self.bp_combo.findData(self.flow.bondpads)
+            self.bp_combo.addItem(b.name + ("  (built in)" if b.builtin else "") + ("  · default" if b.name == default else ""), b.name)
+        own = self._own_bondpads_file()
+        if own is not None:
+            ob = bpads.read_file(own)
+            self.bp_combo.addItem(f"This device: {ob.name if ob else Path(own).name}", "__device__")
+        i = self.bp_combo.findData("__device__" if self.flow.bondpads_file else self.flow.bondpads)
         self.bp_combo.setCurrentIndex(max(0, i))
         self.bp_combo.activated.connect(lambda _i: self._choose_bondpads())
-        bp_card.layout.addLayout(row("Preset", self.bp_combo, stretch=False))
+        bp_card.layout.addLayout(row("Bond pads", self.bp_combo, stretch=False))
         bp = self.bondpads()
         if bp is not None:
-            bp_card.layout.addWidget(label(f"Layers: " + ", ".join(f"{ROLES.get(k, k)} {v[0]}/{v[1]}" for k, v in bp.layers.items())
+            bp_card.layout.addWidget(label(("This device's own file · " if self.flow.bondpads_file else "")
+                                           + f"Layers: " + ", ".join(f"{ROLES.get(k, k)} {v[0]}/{v[1]}" for k, v in bp.layers.items())
                                            + f" · device site ({bp.site[0]:g}, {bp.site[1]:g}) µm · {len(bp.pad_tips())} lead tips",
                                            "muted", wrap=True))
-        bp_card.layout.addLayout(buttons_row(button("Save a GDS as preset…", self.save_bondpad_preset, None,
-                                                    "Use another bond-pad GDS from now on (copied into library/bondpads)", "file"),
-                                             button("Show on canvas", lambda: self.redraw(fit=True), None, "Draw the bond pads")))
+            lost = ef.stranded(self.flow, bp, list_presets())
+            if lost is not None:                         # left on another chip's site by an earlier bond-pad switch
+                mx, my = lost["far"]
+                where = f"the device site of '{lost['from']}'" if lost["from"] else f"({mx:.0f}, {my:.0f}) µm"
+                bp_card.layout.addWidget(Banner(
+                    f"{lost['count']} flake outline(s) / pattern(s) of this device lie on {where}, "
+                    f"{math.hypot(mx - bp.site[0], my - bp.site[1]) / 1000:.2f} mm from this chip's device site — left there "
+                    "when the bond pads were switched. They are not shown with this chip and the auto design cannot use "
+                    "them. Move them onto this chip (they keep their place relative to the site), then Locate the flakes "
+                    "again to be sure.", "warn"))
+                bp_card.layout.addLayout(buttons_row(button("Move them onto this chip", self.move_stranded, "primary",
+                                                            f"Move them by ({lost['dx']:.0f}, {lost['dy']:.0f}) µm")))
+        self.bp_default_btn = button("Set as default", self.set_default_bondpads, "primary",
+                                     "New devices start with this preset (saved in library/bondpads/default.json)")
+        self.bp_default_btn.setEnabled(not self.flow.bondpads_file and self.flow.bondpads != default)
+        bp_card.layout.addLayout(buttons_row(self.bp_default_btn,
+                                             button("Upload bond pads…", self.save_bondpad_preset, None,
+                                                    "Use a bond-pad GDS for this device (copied into its folder); it can also be "
+                                                    "saved as a lab preset. A file with several patterns: choose one.", "file")))
+        bp_card.layout.addLayout(buttons_row(button("Download pattern…", self.download_bondpads, None,
+                                                    "Save the chosen bond-pad pattern as a GDS file (only this pattern of a "
+                                                    "file with several) — the device's folder by default", "export")))
         self.lay.addWidget(bp_card)
         # steps
-        steps = Card("EBL Steps", "Tick the steps to work on: each opens its own card below. The order is the process order: "
-                                  "drag a step to another row, or use the arrows.")
+        steps = Card("EBL Steps", "This device's EBL steps (from its template; Edit steps… adds or drops one). Tick the steps "
+                                  "to work on: each opens its own card below. The order is the process order: drag a step to "
+                                  "another row, or use the arrows.")
         self.step_list = clickable_rows(_StepList(), boxes=False)   # its ticks are the steps in use
         self.step_list.setItemDelegate(CheckDelegate(self.step_list))
         self.step_list.setHeaderLabels(["Step (process order)", "State"])
@@ -264,11 +322,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
             it.setFlags((it.flags() | Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsDragEnabled) & ~Qt.ItemFlag.ItemIsDropEnabled)
             it.setCheckState(0, Qt.CheckState.Checked if k in self.flow.selected else Qt.CheckState.Unchecked)
             it.setToolTip(0, kind.blurb + " Tick to open its card; drag to reorder.")
-        it = QtWidgets.QTreeWidgetItem(self.step_list, ["Classic Hall bar (graphene etch / contacts)", ""])
-        it.setData(0, Qt.ItemDataRole.UserRole, CLASSIC)
-        it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsDragEnabled & ~Qt.ItemFlag.ItemIsDropEnabled)
-        it.setToolTip(0, "The parameterised Hall bar of v0.1–v0.4 (board etch, Hall-bar etch, 1D contacts, metal top gate)")
-        self.step_list.setFixedHeight(32 + 28 * self.step_list.topLevelItemCount())
+        self.step_list.setFixedHeight(32 + 28 * max(1, self.step_list.topLevelItemCount()))
         self.step_list.itemChanged.connect(self._step_ticked)
         self.step_list.itemClicked.connect(self._step_clicked)
         self.step_list.orderChanged.connect(self._list_reordered)
@@ -277,7 +331,14 @@ class EBLFlowPanel(QtWidgets.QWidget):
         down = IconButton("arrowDown", "Move the selected step later in the process", size=26, icon_size=16)
         up.clicked.connect(lambda: self.move_step(-1))
         down.clicked.connect(lambda: self.move_step(1))
-        steps.layout.addLayout(buttons_row(up, down, label("Reorder (or drag a row)", "hint")))
+        steps.layout.addLayout(buttons_row(up, down, label("Reorder (or drag a row)", "hint"),
+                                           button("Edit steps…", self.edit_steps, None, "Add or drop EBL steps of this device "
+                                                  "(each metal part of the stack needs its step)")))
+        spec = self.app.spec
+        loose = ebl_steps.unassigned_metal(spec, self.flow.order, self.app.config) if spec is not None else []
+        if loose:
+            steps.layout.addWidget(Banner("No EBL step writes " + ", ".join(l.label for l in loose)
+                                          + ": add one with Edit steps… (every metal part is written in an EBL step).", "warn"))
         self.lay.addWidget(steps)
         # the image on the canvas: any step, any magnification
         self.canvas_card = Card("Image On Canvas", "The image the EBL canvas shows under the pattern: from any step, at any "
@@ -332,10 +393,28 @@ class EBLFlowPanel(QtWidgets.QWidget):
     def _list_reordered(self) -> None:
         order = [self.step_list.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) for i in range(self.step_list.topLevelItemCount())]
         order = [k for k in order if k in ef.STEPS]
-        if sorted(order) == sorted(ef.STEPS) and order != self.flow.order:
+        if sorted(order) == sorted(self.flow.order) and order != self.flow.order:
             self.flow.order = order
             self._store()
         QtCore.QTimer.singleShot(0, self._rebuild_keep_scroll)   # (the list is mid-drop: rebuild after it)
+
+    def edit_steps(self, steps: list[str] | None = None) -> None:
+        """Edit steps… (user, 2026-11-23): add / drop / reorder this device's EBL steps; ``steps`` given = set them."""
+        spec = self.app.spec
+        if spec is None:
+            return
+        if steps is None:
+            from .ebl_steps_editor import EBLStepsDialog
+            dlg = EBLStepsDialog(spec, self.app.config, self.flow.order, self)
+            if not dlg.exec():
+                return
+            steps = dlg.steps()
+        self.flow.set_steps(spec, steps)
+        if self.current not in self.flow.order:
+            self.current = self.flow.selected[0] if self.flow.selected else None
+        self._store()
+        self._rebuild_keep_scroll()
+        self.redraw()
 
     def move_step(self, delta: int) -> None:
         """The selected step one place earlier (−1) or later (+1) in the process."""
@@ -358,7 +437,6 @@ class EBLFlowPanel(QtWidgets.QWidget):
     def set_steps(self, keys: list[str]) -> None:
         """Show these steps, each in its own card (in process order). A step opened for the first
         time starts from the flakes of the latest earlier step that has them."""
-        self.classic.active = False
         self.stack.setCurrentIndex(0)
         keys = self.flow.ordered(keys)
         for k in keys:
@@ -376,16 +454,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
             self.redraw(fit=True)
 
     def select_step(self, key: str | None) -> None:
-        """Work on step ``key`` (its card opens, the others stay); ``None``: close every card;
-        ``"classic"``: the classic graphene step."""
-        if key == CLASSIC:
-            self.flow.selected = []
-            self.classic.active = True
-            self.classic.build()
-            self.stack.setCurrentIndex(1)
-            self.app.center_tabs.setCurrentWidget(self.app.ebl_page)
-            self.classic.redraw(fit=True)
-            return
+        """Work on step ``key`` (its card opens, the others stay); ``None``: close every card."""
         if key not in ef.STEPS:
             self.current = None
             self.set_steps([])
@@ -505,6 +574,18 @@ class EBLFlowPanel(QtWidgets.QWidget):
         card.layout.addWidget(inner)
         on = lambda fn, *a: self._on(k, fn, *a)
         body.addWidget(label(kind.blurb, "muted", wrap=True))
+        # images … bubbles: in a box of their own, hidden for a step written on the bare chip (user, 2026-12-09: the metal
+        # bottom gate needs no image — it is drawn on the bond-pad pattern)
+        bare = k in BARE_CHIP_STEPS
+        if bare:
+            body.addWidget(label("Written on the bare chip, before any flake: no image is needed. Generate puts the lab's "
+                                 "bottom-gate strip at the bond-pad site; Draw bottom gate… draws or moves it on the bond-pad "
+                                 "pattern by hand.", "hint", wrap=True))
+        outer_body = body
+        media = QtWidgets.QWidget()
+        body = QtWidgets.QVBoxLayout(media)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
         # images
         body.addWidget(label("Images Of The Sample Up To This Point", "cardTitle"))
         body.addWidget(label("Load what you have; one of 5x / 10x / 20x is needed to fix the chip alignment, higher "
@@ -558,7 +639,8 @@ class EBLFlowPanel(QtWidgets.QWidget):
                                               f"Forget where the {what} were found: use them as designed")))
         # bubbles, cracks, stray flakes: found after the flakes are located; the pattern keeps off them (user, 2026-11-20)
         body.addWidget(label("Bubbles, Cracks And Stray Flakes", "cardTitle"))
-        body.addWidget(label(DEBRIS_HINTS.get(k, ""), "muted", wrap=True))
+        body.addWidget(label(DEBRIS_HINTS.get(k, "Found in this step's aligned images after the flakes are located; the pattern "
+                                                 "drawn here should keep off them."), "muted", wrap=True))
         body.addWidget(label(self._debris_text(k), "faint", wrap=True))
         body.addLayout(buttons_row(button("Find", on(self.find_debris), "primary",
                                           "Look for bubbles, cracks and folds on the stack, stray flakes and particles round it, in "
@@ -567,6 +649,26 @@ class EBLFlowPanel(QtWidgets.QWidget):
                                           "own window"),
                                    button("Clear", on(self.clear_debris), None, "Forget the ones of this step (the earlier step's, "
                                           "if any, hold again)")))
+        outer_body.addWidget(media)
+        media.setVisible(not bare)
+        body = outer_body
+        if k == "electrodes":
+            # the bond-pad leads joined by stray graphite are not used (user, 2026-11-24)
+            body.addWidget(label("Bond-Pad Leads", "cardTitle"))
+            body.addWidget(label("After the bubbles and stray flakes: the 5x image's stray flakes over the whole bond-pad region, "
+                                 "graphite (red) / hBN (blue) / other (green) from their colour. Two leads joined by graphite are "
+                                 "shorted: neither is used.", "muted", wrap=True))
+            try:
+                txt, enough = ef.leads_text(self.flow, k, self.bondpads(), self.app.config, self.app.spec)
+            except Exception as exc:                     # noqa: BLE001 - the card must still build
+                txt, enough = f"Lead check unavailable: {exc}", True
+            w["leads_text"] = label(txt, "faint", wrap=True) if enough else Banner(txt, "warn")
+            body.addWidget(w["leads_text"])
+            body.addLayout(buttons_row(button("Check leads", on(self.check_leads), "primary",
+                                              "Find the stray flakes on the bond-pad leads in this step's 5x image and the leads "
+                                              "graphite joins"),
+                                       button("Fingers to connect…", on(self.choose_fingers), None,
+                                              "Connect only some of the Hall-bar fingers (when there are not enough bond-pad leads)")))
         if k == "hall_bars":
             body.addWidget(label("Twisted Region", "cardTitle"))
             how = st.twisted_how or ("not set" if not st.twisted else "")
@@ -592,6 +694,8 @@ class EBLFlowPanel(QtWidgets.QWidget):
             w["max_pairs"].valueEdited.connect(lambda v, s_=st: (setattr(s_, "max_pairs", int(v) if v else None), self._store()))
             body.addLayout(row("Array axis", w["fixed_angle"], label("°", "muted"), width=90))
             body.addLayout(row("Pairs at most", w["max_pairs"], width=90))
+        elif ef.gr_mode(self.flow) and k in ebl_steps.GR_PLAN_STEPS and k not in ("contacts", "electrodes"):
+            self._gr_plan_section(k, st, body, w)
         elif k == "contact_gate":
             p = ef.params_for(st, self.app.config)
             body.addWidget(label("Contact-Gate Comb", "cardTitle"))
@@ -612,21 +716,254 @@ class EBLFlowPanel(QtWidgets.QWidget):
         check = button("Check", on(self.check), None, "Every rule of this pattern, met or not, in a window")
         if k == "electrodes":                           # Generate (all) · Draw · Check, then the export (user, 2026-11-20)
             self._electrode_cards(k, st, body, on, draw, check)
-        else:
+        elif ebl_steps.generated(k, self.flow.order):
             body.addLayout(buttons_row(button("Generate", on(self.generate), "primary", "Draw this step's pattern on the EBL canvas",
                                               "check"), draw, check))
+        else:                                           # no generator yet (user, 2026-11-23): drawn by hand
+            gen = button("Generate", on(self.generate), None, "No generator for this step yet: draw its pattern by hand", "check")
+            gen.setEnabled(False)
+            body.addLayout(buttons_row(gen, draw, check))
+            body.addWidget(label("No generator for this step yet (it comes with the lab's designs for it): draw the pattern by "
+                                 "hand, then Check and Export GDS.", "hint", wrap=True))
         body.addWidget(self._flakes_box())
         body.addLayout(buttons_row(button("Export GDS…", on(self.export), "primary" if k == "electrodes" else None,
                                           "Write this step's GDS" if k != "electrodes" else "Write every electrode in one GDS, on one "
                                           "layer", "export")))
         w["pill"] = Pill(self._pill_text(k), "ok" if st.shapes and not any(i["severity"] == "error" for i in st.issues) else "neutral")
         body.addWidget(w["pill"])
-        w["issues"] = IssueList()
+        w["issues"] = IssueList(self.app.config)
         w["issues"].setMinimumHeight(140)
         w["issues"].itemClicked.connect(self._issue_clicked)
         body.addWidget(w["issues"])
         self._fill_issues(k, w["issues"])
         modernize(card)
+
+    def _gr_plan_section(self, k: str, st, body, w) -> None:
+        """Graphene metal-gate workflow (user, 2026-12-07): the Hall-bar plan — arms, top gate, kept window — fitted at the first
+        of these steps generated and used by the others."""
+        self._lut_section(k, st, body, w)
+        body.addWidget(label("Hall-Bar Plan", "cardTitle"))
+        owner = ef.gr_plan_owner(self.flow, k)
+        lay = ef.gr_layout(self.flow, k)
+        if lay is None:
+            txt = ("Generate fits it here: as many arms as fit on the twisted region over the bottom gate (source and drain at the "
+                   "ends, the arms etched out of the twisted region only), the top gate along the channel and its lead out of the "
+                   "graphene, the window the board etch keeps. Set the twisted region first: on the LUT image above, or as "
+                   "the overlap of the located graphene layers.")
+        else:
+            a, b = lay.tg_band
+            txt = (f"{len(lay.probes)} probe arms + source and drain, top gate {b - a:.2f} µm wide"
+                   + (f" — fitted at {ef.STEPS[owner].name}" + ("" if owner == k else "; Generate there to fit it again") if owner else "")
+                   + ". Dashed on the canvas (Layers › Hall-bar plan).")
+        body.addWidget(label(txt, "muted", wrap=True))
+        if owner in (None, k):
+            w["max_pairs"] = NumberField(st.max_pairs, "all that fit", 80, 0)
+            w["max_pairs"].valueEdited.connect(lambda v, s_=st: (setattr(s_, "max_pairs", int(v) if v else None), self._store()))
+            body.addLayout(row("Arms at most", w["max_pairs"], width=110))
+
+    # ------------------------------------------------------------------ graphene: the LUT image and the twisted region
+    def _lut_section(self, k: str, st, body, w) -> None:
+        """Graphene (user, 2026-12-09): the layers of a finished stack can rarely be told apart, the LUT image shows them as
+        shades — load it, then find or draw the twisted region on it. No layer needs to be located."""
+        body.addWidget(label("Twisted Region From The LUT Image", "cardTitle"))
+        body.addWidget(label("The graphene layers of a finished stack are hard to tell apart; the LUT image (50x or 100x, taken "
+                             "where this step's bright-field image of that objective was) shows them as shades. Load it, then "
+                             "find the twisted region with a click or draw it: the Hall bar is fitted on it, no layer needs to "
+                             "be located.", "hint", wrap=True))
+        lut_rec = st.lut or {}
+        combo = ComboBox()
+        for o in lutmod.LUT_OBJECTIVES:
+            combo.addItem(o, o)
+        combo.setCurrentIndex(max(0, combo.findData(lut_rec.get("objective") or "100x")))
+        combo.activated.connect(lambda _i, key=k, c=combo: self._lut_objective(key, c.currentData()))
+        w["lut_objective"] = combo
+        name = label(Path(lut_rec.get("path", "")).name or "—", "muted")
+        name.setMinimumWidth(80)
+        t = IconButton("trash", "Remove the LUT image of this step", size=26, icon_size=16)
+        t.clicked.connect(lambda _=False, key=k: self._on(key, self.remove_lut)())
+        combo.setMinimumWidth(78)
+        body.addLayout(row("LUT", combo, button("Load…", lambda _=False, key=k: self._on(key, self.load_lut)(), None,
+                                                "Load the LUT image (50x or 100x)", "image"),
+                           button("View", lambda _=False, key=k: self._on(key, self.view_lut)(), None,
+                                  "Open the LUT image in its own window"), t, width=44))
+        body.addLayout(row("", name, width=44))
+        body.addWidget(label(self._lut_text(k), "faint", wrap=True))
+        body.addLayout(buttons_row(
+            button("Twisted region on the LUT image…", lambda _=False, key=k: self._on(key, self.open_lut_window)(),
+                   "primary" if lut_rec.get("path") else None, "Find the twisted region with a click (Shift-click adds a piece, "
+                   "e.g. across the bottom gate) or draw it, on the LUT image placed on the chip"),
+            button("Place again", lambda _=False, key=k: self._on(key, self.place_lut)(), None,
+                   "Place the LUT image on the chip again from this step's aligned images")))
+
+    def _lut_text(self, k: str) -> str:
+        st = self.flow.step(k)
+        rec = st.lut or {}
+        bits = []
+        if not rec.get("path"):
+            bits.append("No LUT image.")
+        elif rec.get("transform"):
+            bits.append(f"Placed on the chip: {rec.get('how', '')}.")
+            if rec.get("stack"):
+                bits.append(f"Stack outline from it: {lutmod.area_um2(rec['stack']):.0f} µm² (the board etch clears it).")
+        else:
+            bits.append("Not placed: " + (rec.get("how") or "align this step's images, then Place again") + "")
+        if st.twisted:
+            bits.append(f"Twisted region: {lutmod.area_um2(st.twisted):.0f} µm² · {st.twisted_how or 'set'}.")
+        else:
+            bits.append("Twisted region: not set.")
+        return " ".join(bits)
+
+    def _lut_image(self, k: str | None = None):
+        k = k or self.key
+        st = self.flow.steps.get(k)
+        path = (st.lut or {}).get("path") if st is not None else None
+        if not path:
+            return None
+        if (k, "lut") not in self.images and Path(path).is_file():
+            try:
+                self.images[(k, "lut")] = imaging.load_image(path)
+            except Exception:
+                return None
+        return self.images.get((k, "lut"))
+
+    def _lut_objective(self, k: str, obj: str) -> None:
+        st = self.flow.step(k)
+        if st.lut and st.lut.get("objective") != obj:
+            st.lut["objective"] = obj
+            self._activate(k)
+            self.place_lut(quiet=True)
+
+    def load_lut(self, path: str | None = None, objective: str | None = None) -> bool:
+        k, st = self.key, self.step
+        if st is None:
+            return False
+        combo = (self.cards.get(k) or {}).get("lut_objective")
+        obj = objective or (combo.currentData() if combo is not None else None) or "100x"
+        if obj not in lutmod.LUT_OBJECTIVES:
+            self.app.warn("LUT image", "A LUT image is taken at 50x or 100x.")
+            return False
+        path = path or open_file(self, f"{obj} LUT image", "Images (*.jpg *.jpeg *.png *.tif *.tiff *.bmp)")
+        if not path:
+            return False
+        try:
+            img = imaging.load_image(path)
+        except Exception as exc:
+            self.app.warn("LUT image", str(exc))
+            return False
+        dest = self.app.device_dir() / "images" / f"{k}_lut_{obj}{Path(path).suffix.lower()}"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if Path(path).resolve() != dest.resolve():
+            shutil.copy2(path, dest)
+        st.lut = {"path": str(dest), "objective": obj, "transform": None, "how": "", "stack": []}
+        self.images[(k, "lut")] = img
+        self.place_lut(quiet=True)
+        return True
+
+    def place_lut(self, quiet: bool = False) -> bool:
+        """Place the step's LUT image on the chip (``lut.place``) and take the stack's outline from it."""
+        k, st = self.key, self.step
+        img = self._lut_image(k)
+        if st is None or img is None:
+            if not quiet:
+                self.app.warn("LUT image", "Load the LUT image of this step first.")
+            return False
+        obj = st.lut.get("objective") or "100x"
+        refs = []
+        for o in sorted(st.transforms, key=ef.mag, reverse=True):
+            im = self._image(o, k)
+            if im is not None:
+                refs.append((o, im, Similarity.from_json(st.transforms[o])))
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            sim, how = lutmod.place(img, self.app.config.um_per_px(obj, img.shape[1]), refs)
+        except ValueError as exc:
+            st.lut.update(transform=None, how=str(exc), stack=[])
+            self._store()
+            self._fill_step()
+            if not quiet:
+                self.app.warn("LUT image", str(exc))
+            return False
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        st.lut.update(transform=sim.to_json(), how=how, stack=lutmod.to_chip(sim, lutmod.stack_outline(img, sim.scale)))
+        self._store()
+        self._fill_step()
+        self.app.status(f"LUT image placed: {how}.")
+        return True
+
+    def remove_lut(self) -> None:
+        k, st = self.key, self.step
+        if st is None or not st.lut:
+            return
+        path = st.lut.get("path")
+        st.lut = None
+        self.images.pop((k, "lut"), None)
+        try:
+            if path and Path(path).is_file() and Path(path).resolve().parent == (self.app.device_dir() / "images").resolve():
+                Path(path).unlink()
+        except OSError:
+            pass
+        self._store()
+        self._fill_step()
+
+    def view_lut(self) -> None:
+        img = self._lut_image()
+        if img is None:
+            self.app.status("No LUT image in this step — press Load… first")
+            return
+        from .viewer import ImageViewerDialog
+        st = self.step
+        obj = st.lut.get("objective") or "100x"
+        dlg = ImageViewerDialog(img, f"{ef.STEPS[self.key].name} — {obj} LUT", f"{Path(st.lut['path']).name} · {img.shape[1]} × "
+                                f"{img.shape[0]} px", self.app.config.um_per_px(obj, img.shape[1]), self.app)
+        self._viewers = [v for v in self._viewers if v.isVisible()] + [dlg]
+        dlg.show()
+
+    def open_lut_window(self) -> None:
+        st = self.step
+        if st is None:
+            return
+        if not (st.lut or {}).get("path"):
+            self.app.warn("LUT image", "Load the LUT image of this step first (50x or 100x).")
+            return
+        if not st.lut.get("transform") and not self.place_lut():
+            return
+        from .lut_window import LutDialog
+        old = getattr(self, "lut_dialog", None)
+        if old is not None:
+            old.close()
+        self.lut_dialog = LutDialog(self, self.key)
+        self.lut_dialog.show()
+        self.lut_dialog.raise_()
+
+    def set_twisted_from_lut(self, k: str, polys: list, how: str) -> None:
+        """The twisted region of step ``k`` from its LUT image (``how``: found / drawn / edited / cleared)."""
+        st = self.flow.step(k)
+        if polys:
+            st.twisted = [[tuple(map(float, q)) for q in p] for p in polys]
+            st.twisted_how = f"{ef.LUT_HOW}: {how}"
+        else:
+            st.twisted, st.twisted_how = [], "cleared"
+        if ef.gr_plan_owner(self.flow, k) == k and st.gr and st.gr.get("layout"):
+            st.notes = [n for n in st.notes if not n.startswith("The twisted region changed")] + [
+                "The twisted region changed: Generate again to fit the Hall bar on it."]
+        self._store()
+        self._fill_step()
+        self.redraw()
+
+    def planned_twisted(self, k: str) -> list:
+        """The twisted region where Flake layout (or the auto design) puts the graphene layers on the chip, if it can tell."""
+        spec = self.app.spec
+        frame = ef._plan_frame(spec, self.flow)
+        if frame is None:
+            return []
+        m, t = frame
+        outl = {}
+        for uid in ef.device_layer_uids(spec):
+            L = spec.layer(uid)
+            if L.outline and len(L.outline) >= 3:
+                outl[uid] = [[(float(x), float(y)) for x, y in (np.asarray(L.outline, float) @ m.T + t)]]
+        return ef.twisted_region(spec, outl) if outl else []
 
     ELECTRODE_HINTS = {
         "fingers": "On the last part of each finger (at most {overlap:g} µm, starting only where it clears the top hBN and the "
@@ -736,7 +1073,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
         issues.clear()
         st = self.flow.step(k)
         for i in st.issues:
-            issues.add(i["severity"], i["message"], i.get("where"))
+            issues.add(i["severity"], i["message"], i.get("where"), rules=[i.get("rule")])
         for n in st.notes:
             issues.add("note", n)
 
@@ -789,52 +1126,165 @@ class EBLFlowPanel(QtWidgets.QWidget):
         return "Aligned · " + " · ".join(parts)
 
     # ------------------------------------------------------------------ bond pads
+    def _own_bondpads_file(self) -> str | None:
+        """This device's own bond pads (``<device>/bondpads/bondpads.json``), if it has them."""
+        if self.flow.bondpads_file and Path(self.flow.bondpads_file).is_file():
+            return self.flow.bondpads_file
+        try:
+            path = self.app.device_dir() / "bondpads" / "bondpads.json"
+        except Exception:
+            return None
+        return str(path) if path.is_file() else None
+
     def _choose_bondpads(self) -> None:
-        self.flow.bondpads = self.bp_combo.currentData()
+        data = self.bp_combo.currentData()
+        old = self.bondpads()
+        if data == "__device__":
+            self.flow.bondpads_file = self._own_bondpads_file()
+        else:
+            self.flow.bondpads = data
+            self.flow.bondpads_file = None
+        new = self.bondpads()
+        if old is not None and new is not None and tuple(old.site) != tuple(new.site):
+            # what is on the chip keeps its place relative to the device site: it moves onto the new chip's site (user,
+            # 2026-12-10: switching presets left the flakes and patterns at the old site, out of view)
+            dx, dy = new.site[0] - old.site[0], new.site[1] - old.site[1]
+            ef.shift_chip(self.app.spec, self.flow, dx, dy)
+        self._pending_view = None                        # fit to the new chip, not the view saved on the old one
         self._store()
         self.build()
         self.redraw(fit=True)
 
-    def save_bondpad_preset(self) -> None:
-        path = open_file(self, "Bond-pad GDS", "GDS (*.gds *.gds2 *.gdsii *.oas)")
+    def move_stranded(self) -> int:
+        """Move the flakes / patterns left on another chip's site onto this chip's (Bond Pads card's button)."""
+        bp = self.bondpads()
+        lost = ef.stranded(self.flow, bp, list_presets())
+        if lost is None:
+            return 0
+        n = ef.move_stranded(self.app.spec, self.flow, bp, lost["dx"], lost["dy"])
+        self._pending_view = None
+        self._store()
+        self.build()
+        self.redraw(fit=True)
+        self.app.statusBar().showMessage(f"Moved {n} outline(s) / pattern(s) by ({lost['dx']:.0f}, {lost['dy']:.0f}) µm onto "
+                                         "this chip's device site.", 8000)
+        return n
+
+    def download_bondpads(self, path: str | None = None):
+        """Download the chosen bond-pad pattern as a GDS (user, 2026-11-22): where and under which name asked (the device's
+        folder by default); ``path`` (scripts) skips the window."""
+        bp = self.bondpads()
+        if bp is None:
+            self.app.warn("Bond pads", "No bond pads chosen.")
+            return None
         if not path:
+            from .save_gds import ask_save_path
+            name = f"{Path(bp.gds).stem if bp.region is None else bpads.safe_name(bp.name)}.gds"
+            path = ask_save_path(self, self.app.device_dir(), name, "Download bond pads", ".gds", "GDS file", "gds_dir")
+            if path is None:
+                return None
+        out = bpads.export_gds(bp, path)
+        self.app.status(f"Bond pads saved to {out}")
+        return out
+
+    def set_default_bondpads(self) -> None:
+        """The chosen preset becomes the lab's default: new devices start with it."""
+        if self.flow.bondpads_file or not self.flow.bondpads:
             return
+        bpads.set_default(self.flow.bondpads)
+        self.app.status(f"Default bond pads: {self.flow.bondpads}")
+        self.build()
+
+    def save_bondpad_preset(self, path: str | None = None, answers: dict | None = None) -> BondPads | None:
+        """Upload bond pads (user, 2026-11-22): a GDS used for this device (copied into its folder, ``bondpads/``), its layer
+        meanings chosen, one pattern of a file with several; optionally also saved as a lab preset (that pattern, or
+        every pattern). ``answers`` (tests / scripts) skip the window: {layers, pattern, name, preset, all_patterns}."""
+        path = path or open_file(self, "Bond-pad GDS", "GDS (*.gds *.gds2 *.gdsii *.oas)")
+        if not path:
+            return None
         try:
             polys = read_polygons(path)
         except Exception as exc:
             self.app.warn("Bond pads", str(exc))
             return
-        dlg = Dialog(self.app)
-        dlg.setWindowTitle("Save bond-pad preset")
-        dlg.resize(520, 320)
-        name = QtWidgets.QLineEdit(Path(path).stem)
-        dlg.body.addLayout(row("Name", name))
-        combos = {}
-        for role, cap in ROLES.items():
-            cb = ComboBox()
-            cb.addItem("—", None)
-            for (l, d), ps in sorted(polys.items()):
-                cb.addItem(f"{l}/{d}  ({len(ps)} shapes)", (l, d))
-            combos[role] = cb
-            dlg.body.addLayout(row(cap, cb, stretch=False, width=150))
-        sx, sy = NumberField(0.0, "x µm", 80), NumberField(0.0, "y µm", 80)
-        dlg.body.addLayout(row("Device site", sx, sy, width=150))
-        dlg.body.addStretch(1)
-        dlg.body.addLayout(buttons_row(QtWidgets.QWidget(), button("Cancel", dlg.reject), button("Save", dlg.accept, "primary")))
-        modernize(dlg)
-        if not dlg.exec():
-            return
-        layers = {r: cb.currentData() for r, cb in combos.items() if cb.currentData() is not None}
+        if answers is None:
+            dlg = Dialog(self.app)
+            dlg.setWindowTitle("Upload bond pads")
+            dlg.resize(560, 380)
+            name = QtWidgets.QLineEdit(Path(path).stem)
+            dlg.body.addLayout(row("Name", name))
+            combos = {}
+            guess = {"landing": (1, 0), "markers": (3, 0), "pads": (4, 0)}       # the lab's chips so far
+            for role, cap in ROLES.items():
+                cb = ComboBox()
+                cb.addItem("—", None)
+                for (l, d), ps in sorted(polys.items()):
+                    cb.addItem(f"{l}/{d}  ({len(ps)} shapes)", (l, d))
+                k = cb.findData(guess.get(role))
+                cb.setCurrentIndex(max(0, k))
+                combos[role] = cb
+                dlg.body.addLayout(row(cap, cb, stretch=False, width=150))
+            pattern = ComboBox()
+            sx, sy = NumberField(0.0, "x µm", 80), NumberField(0.0, "y µm", 80)
+            found: list = []
+
+            def find():
+                found[:] = bpads.find_patterns(path, combos["landing"].currentData())
+                pattern.clear()
+                if found:
+                    for k, pt in enumerate(found, 1):
+                        pattern.addItem(f"Pattern {k} — site ({pt['site'][0]:g}, {pt['site'][1]:g}) µm", k - 1)
+                else:
+                    pattern.addItem("The whole file (one pattern)", None)
+                pattern.setEnabled(bool(found))
+                sx.setEnabled(not found)
+                sy.setEnabled(not found)
+            combos["landing"].currentIndexChanged.connect(lambda _i: find())
+            find()
+            dlg.body.addLayout(row("Pattern", pattern, stretch=False, width=150))
+            dlg.body.addLayout(row("Device site", sx, sy, width=150))
+            as_preset = CheckBox("Also save as a lab preset")
+            every = CheckBox("… every pattern of the file as a preset")
+            dlg.body.addLayout(row("", as_preset, width=150))
+            dlg.body.addLayout(row("", every, width=150))
+            dlg.body.addWidget(label("The file is copied into this device's folder (bondpads/) and used for it. A file with "
+                                     "several patterns (e.g. a 6-pattern substrate): choose the one this device is on.",
+                                     "hint", wrap=True))
+            dlg.body.addStretch(1)
+            dlg.body.addLayout(buttons_row(QtWidgets.QWidget(), button("Cancel", dlg.reject), button("Use for this device", dlg.accept, "primary")))
+            modernize(dlg)
+            if not dlg.exec():
+                return None
+            answers = {"layers": {r: cb.currentData() for r, cb in combos.items() if cb.currentData() is not None},
+                       "pattern": pattern.currentData() if found else None, "name": name.text().strip() or Path(path).stem,
+                       "preset": as_preset.isChecked(), "all_patterns": every.isChecked(),
+                       "site": (sx.value() or 0.0, sy.value() or 0.0)}
+        layers = {r: tuple(v) for r, v in (answers.get("layers") or {}).items() if v is not None}
         if "pads" not in layers:
             self.app.warn("Bond pads", "Choose the layer with the bond pads and fan-out.")
-            return
-        bp = save_preset(name.text().strip() or Path(path).stem, path, layers, (sx.value() or 0.0, sy.value() or 0.0),
-                         source=f"Saved in UStack from {Path(path).name}")
-        self.flow.bondpads = bp.name
-        self._bp_cache.pop(bp.name, None)
+            return None
+        found = bpads.find_patterns(path, layers.get("landing"))
+        k = answers.get("pattern")
+        if found and k is None:
+            k = 0
+        site = tuple(found[k]["site"]) if found else tuple(answers.get("site") or (0.0, 0.0))
+        region = tuple(found[k]["region"]) if found else None
+        nm = answers.get("name") or Path(path).stem
+        src = f"Uploaded in UStack from {Path(path).name}"
+        bp = bpads.save_for_device(self.app.device_dir(), path, layers, site, region,
+                                   name=nm + (f" · pattern {k + 1}" if found else ""), source=src)
+        if answers.get("all_patterns") and found:
+            bpads.save_patterns(nm, path, layers, found, source=src)
+        elif answers.get("preset"):
+            save_preset(nm + (f" · pattern {k + 1} ({site[0]:g}, {site[1]:g})" if found else ""), path, layers, site, source=src,
+                        region=region)
+        self.flow.bondpads_file = str(bp.json_path)
+        self._bp_cache.pop("file:" + str(bp.json_path), None)
         self._store()
         self.build()
         self.redraw(fit=True)
+        self.app.status(f"Bond pads for this device: {bp.name} (in its folder)")
+        return bp
 
     # ------------------------------------------------------------------ images
     def _image(self, obj: str, key: str | None = None):
@@ -950,6 +1400,8 @@ class EBLFlowPanel(QtWidgets.QWidget):
             notes[k] = f"{how.get(log.get('method'), log.get('method') or '')}, match {getattr(v, 'score', float('nan')):.2f}"
         st.align_notes = notes
         self._store()
+        if (st.lut or {}).get("path"):                   # the LUT image takes its place from the aligned images
+            self.place_lut(quiet=True)
         self._fill_step()
         self.redraw(fit=True)
         if out.errors:
@@ -1068,7 +1520,13 @@ class EBLFlowPanel(QtWidgets.QWidget):
         from ..debris import KIND_NAMES
         n = Counter(d.get("kind") for d in items)
         hand = sum(d.get("how") != "auto" for d in items)
-        text = (" · ".join(f"{KIND_NAMES.get(k, k)}: {v}" for k, v in sorted(n.items())) or "None found") + \
+        mats = Counter(d.get("material") or "other" for d in items if d.get("kind") == "flake")
+
+        def name(k):
+            if k == "flake" and mats:
+                return KIND_NAMES[k] + " (" + ", ".join(f"{ef.MATERIAL_NAMES.get(m, m)} {c}" for m, c in sorted(mats.items())) + ")"
+            return KIND_NAMES.get(k, k)
+        text = (" · ".join(f"{name(k)}: {v}" for k, v in sorted(n.items())) or "None found") + \
             (f" ({hand} by hand)" if hand else "")
         if src != key:
             text += f" — from '{ef.STEPS[src].name}' (not looked for at this step yet)"
@@ -1101,6 +1559,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         ef.set_debris(st, found)
+        ef.label_materials(self.app.spec, self.app.config, st.debris)   # stray flakes: graphite / hBN / other by colour
         self._store()
         self._fill_step()
         self.redraw()
@@ -1113,6 +1572,56 @@ class EBLFlowPanel(QtWidgets.QWidget):
                           "outline), then Find again.")
         else:
             self.app.status(msg)
+
+    def check_leads(self) -> dict | None:
+        """Bond-pad leads (user, 2026-11-24): stray flakes in the bond-pad region (5x image), graphite joining two leads."""
+        st = self.step
+        bp = self.bondpads()
+        if st is None or bp is None:
+            self.app.warn("Check leads", "Choose the bond pads first.")
+            return None
+        imgs = self._debris_images()
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.app.status("Looking for stray flakes on the bond-pad leads…")
+            QtWidgets.QApplication.processEvents()
+            rec = ef.check_leads(self.app.spec, self.flow, self.key, self.app.config, bp, imgs)
+        except ValueError as exc:
+            self.app.warn("Check leads", str(exc))
+            return None
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self._store()
+        self._fill_step()
+        self.redraw()
+        txt, enough = ef.leads_text(self.flow, self.key, bp, self.app.config, self.app.spec)
+        if not enough:
+            if QtWidgets.QMessageBox.warning(self, "Not enough bond-pad leads", txt + "\n\nChoose the Hall-bar fingers to connect now?",
+                                             QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No) \
+                    == QtWidgets.QMessageBox.StandardButton.Yes:
+                self.choose_fingers()
+        else:
+            self.app.status(txt)
+        return rec
+
+    def choose_fingers(self, names: list[str] | None = None) -> None:
+        """Fingers to connect… (user, 2026-11-24): the Hall-bar fingers that get an electrode (``FlowStep.use_fingers``)."""
+        arr = ef._array_of(self.flow, "electrodes")
+        if arr is None:
+            self.app.warn("Fingers to connect", "Generate the Hall bars (finger array) first.")
+            return
+        st = self.flow.step("electrodes")
+        allf = [f.name for f in arr.fingers()]
+        if names is None:
+            txt, _enough = ef.leads_text(self.flow, "electrodes", self.bondpads(), self.app.config, self.app.spec)
+            dlg = FingerChoiceDialog(self, allf, st.use_fingers, txt)
+            if not dlg.exec():
+                return
+            names = dlg.chosen()
+        st.use_fingers = None if set(names) >= set(allf) else [n for n in allf if n in set(names)]
+        self._store()
+        self._fill_step()
+        self.app.status(f"Hall-bar fingers to connect: {len(names)} of {len(allf)}. Generate the Hall bar electrodes again.")
 
     def edit_debris(self) -> None:
         from .debris_window import DebrisDialog
@@ -1763,15 +2272,34 @@ class EBLFlowPanel(QtWidgets.QWidget):
             allp = [q for polys in st.shapes.values() for poly in polys for q in poly] or [q for poly in st.twisted for q in poly]
             if allp:
                 xs, ys = [q[0] for q in allp], [q[1] for q in allp]
-                focus = QtCore.QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+                rect = QtCore.QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+                far = bp is not None and math.hypot(rect.center().x() - bp.site[0], rect.center().y() - bp.site[1]) > \
+                    (bp.site_radius_um or 400.0) + 1000.0
+                if not far:                              # shapes left on another chip: the image (or the site) instead
+                    focus = rect
+            if "grplan" not in hide and ef.gr_mode(self.flow):    # the graphene Hall-bar plan (dashed)
+                for what, col in (("kept window", "#43a047"), ("arms", "#e53935"), ("top gate", "#7986cb")):
+                    polys = ef.gr_plan_shapes(self.flow, self.key, self.app.config).get(what)
+                    if polys:
+                        c.add_overlay_polys(polys, col, 0.0, z=74, width=1.2, dash=True)
             for src, found in st.found_patterns.items():   # earlier patterns where they were found written (dashed)
                 if f"pat:{src}" in hide or found.get("as_designed"):
                     continue
                 for purpose, polys in ef.pattern_shapes(self.flow, self.key, src).items():
                     c.add_overlay_polys(polys, SHAPE_COLORS.get(purpose, "#90a4ae"), 0.10, z=72, width=1.4, dash=True)
+            if self.key == "electrodes" and bp is not None and "debris" not in hide:   # leads joined by stray graphite
+                try:
+                    stat = ef.lead_status(self.flow, self.key, bp)
+                except Exception:                        # noqa: BLE001
+                    stat = None
+                if stat and (stat["unavailable"] or stat["possible"]):
+                    ends = bp.pad_ends()
+                    c.add_overlay_polys([ends[i]["poly"] for i in stat["unavailable"]], PALETTE["danger"], 0.35, z=66, width=2.0)
+                    maybe = sorted({i - 1 for r in stat["possible"] for i in r["leads"]} - set(stat["unavailable"]))
+                    c.add_overlay_polys([ends[i]["poly"] for i in maybe if 0 <= i < len(ends)], "#ff8f00", 0.25, z=66, width=1.6)
             if "debris" not in hide and ef.debris_at(self.flow, self.key):    # bubbles, cracks, stray flakes (dashed, by kind)
                 for kind, col in DEBRIS_COLORS.items():
-                    polys = [[tuple(q) for q in d["polygon"]] for d in ef.debris_at(self.flow, self.key) if d.get("kind") == kind]
+                    polys = [[tuple(q) for q in d["polygon"]] for d in ef.debris_at(self.flow, self.key) if debris_style(d) == kind]
                     if polys:
                         c.add_overlay_polys(polys, col, 0.10, z=65, width=1.0, dash=True)
             errs, keys = [], []
@@ -1817,6 +2345,8 @@ class EBLFlowPanel(QtWidgets.QWidget):
                 groups.append(("Not On The Chip Yet", "Flakes still to come, where Flake layout plans them relative to the flakes "
                                "already on the chip (dashed; move them in Flake layout)", later))
         pats = [(f"pat:{k}", ef.STEPS[k].name) for k in self.flow.order if self.flow.steps.get(k) and self.flow.steps[k].shapes]
+        if ef.gr_mode(self.flow) and self.key and ef.gr_layout(self.flow, self.key) is not None:
+            pats.append(("grplan", "Hall-bar plan (arms, top gate, kept window)"))
         if pats:
             groups.append(("Patterns", "Generated EBL patterns", pats + [("errors", "Check errors (red marks)")]))
         return groups
@@ -2121,3 +2651,38 @@ class CanvasLayersCard(QtWidgets.QFrame):
         p = anchor.mapToGlobal(QtCore.QPoint(anchor.width(), anchor.height() + 4))
         self.move(p.x() - self.width(), p.y())
         self.show()
+
+
+class FingerChoiceDialog(Dialog):
+    """Fingers to connect…: a tick per Hall-bar finger (T = top column, B = bottom; numbered along the array)."""
+
+    def __init__(self, parent, names: list[str], chosen: list[str] | None, info: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("Hall-bar fingers to connect")
+        card = Card("Fingers To Connect", "Each ticked finger gets an electrode to a bond-pad lead. With too few usable leads, "
+                                          "keep the fingers the measurement needs (e.g. whole pairs).")
+        if info:
+            card.layout.addWidget(label(info, "muted", wrap=True))
+        grid = QtWidgets.QGridLayout()
+        self.boxes = {}
+        cols = {"T": 0, "B": 1}
+        rows = {"T": 0, "B": 0}
+        for n in names:
+            b = CheckBox(n)
+            b.setChecked(chosen is None or n in chosen)
+            c = cols.get(n[0], 0)
+            grid.addWidget(b, rows[n[0]] + 1, c)
+            rows[n[0]] += 1
+            self.boxes[n] = b
+        grid.addWidget(label("Top column", "muted"), 0, 0)
+        grid.addWidget(label("Bottom column", "muted"), 0, 1)
+        card.layout.addLayout(grid)
+        card.layout.addLayout(buttons_row(button("All", lambda: [b.setChecked(True) for b in self.boxes.values()]),
+                                          button("None", lambda: [b.setChecked(False) for b in self.boxes.values()])))
+        self.body.addWidget(scroll(card) if len(names) > 24 else card)
+        self.body.addLayout(buttons_row(button("Cancel", self.reject), button("Apply", self.accept, "primary")))
+        modernize(self)
+        self.resize(420, min(760, 220 + 26 * max(rows.values())))
+
+    def chosen(self) -> list[str]:
+        return [n for n, b in self.boxes.items() if b.isChecked()]

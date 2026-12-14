@@ -53,7 +53,7 @@ def area(reg: kdb.Region) -> float:
 
 
 def sized(reg: kdb.Region, d_um: float) -> kdb.Region:
-    return reg.sized(to_dbu(d_um)) if d_um else kdb.Region(reg)
+    return reg.sized(to_dbu(d_um)) if d_um else reg.dup()      # (kdb.Region(Region) has no overload in KLayout 0.30)
 
 
 def rounded(reg: kdb.Region, radius_um: float, points: int = 32) -> kdb.Region:
@@ -215,3 +215,36 @@ def grown_round(reg: kdb.Region, d_um: float, points: int = 64) -> kdb.Region:
     for poly in reg.each_merged():
         out.insert(poly.minkowski_sum(disk, False))
     return out.merged()
+
+
+#: Width of the cut :func:`split_polygon` makes (µm): a 2 nm gap between the pieces, far below any feature.
+CUT_GAP_UM = 0.002
+
+
+def split_polygon(points: Sequence[Sequence[float]], line: Sequence[Sequence[float]],
+                  min_fraction: float = 0.002) -> list[Poly]:
+    """Cut an outline along a line drawn across it (a polyline of ≥ 2 points, µm). The line's first and
+    last segments are carried on past the outline when they end inside it, so a cut started or ended
+    inside still goes through. Returns the pieces, largest first (slivers below ``min_fraction`` of the area dropped);
+    one piece = the line does not cut the outline in two."""
+    pts = [(float(x), float(y)) for x, y in line]
+    pts = [p for i, p in enumerate(pts) if i == 0 or math.dist(p, pts[i - 1]) > 1e-6]
+    reg = region(points)
+    if len(pts) < 2 or reg.is_empty():
+        return to_polys(reg)
+    x0, y0, x1, y1 = bbox(reg)
+    far = 2.0 * math.hypot(x1 - x0, y1 - y0) + 10.0
+
+    def carried(a, b):                       # b moved on, away from a, by `far`
+        d = math.dist(a, b)
+        return (b[0] + (b[0] - a[0]) / d * far, b[1] + (b[1] - a[1]) / d * far)
+
+    if point_in_poly(*pts[0], points):
+        pts.insert(0, carried(pts[1], pts[0]))
+    if point_in_poly(*pts[-1], points):
+        pts.append(carried(pts[-2], pts[-1]))
+    path = kdb.DPath([kdb.DPoint(x, y) for x, y in pts], CUT_GAP_UM).to_itype(DBU)
+    pieces = reg - kdb.Region(path)
+    total = area(reg)
+    out = [p for p in to_polys(pieces) if poly_area(p) >= min_fraction * total]
+    return sorted(out, key=poly_area, reverse=True)

@@ -13,6 +13,8 @@ def make_app():
     app.setOrganizationName("Uri Lab")
     if MAC:
         app.installEventFilter(FILE_OPENS)
+    from .ui import copytext
+    copytext.install(app)                                # any message can be selected and copied (user, 2026-12-10)
     return app
 
 

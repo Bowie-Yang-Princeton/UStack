@@ -28,15 +28,6 @@ def test_main_window_templates(cfg):
         assert len(dlg.fields) == len([i for i in items if i.kind != "action"])
         dlg.close()
     RulesDialog(cfg, w).close()
-    # the 100x LUT shares the BF alignment, scaled to its own resolution (here half)
-    import numpy as np
-    from ustack.alignment import Similarity
-    p = w.stage2_panel
-    p.images = {"100x": np.zeros((3984, 6000, 3), np.uint8), "100x_lut": np.zeros((1992, 3000, 3), np.uint8)}
-    p.transform = Similarity(0.0235, 0.2, -8.0, 2.0)
-    assert p._sim("100x_lut").scale == pytest.approx(0.047)
-    assert p._sim("100x_lut").apply([[1500, 996]])[0] == pytest.approx(p._sim("100x").apply([[3000, 1992]])[0])
-    p.images, p.transform = {}, None
     w.dirty = False
     w.close()
 
@@ -70,11 +61,11 @@ def test_new_device_presets_rules_and_scale_bar(cfg, tmp_path, monkeypatch):
     # … or from a template edited first: Edit Template is the next step in the same window (user, 2026-11-21); the
     # template file itself is not changed
     dlg = NewDeviceDialog(cfg, w)
-    assert dlg.edit_btn.isVisibleTo(dlg) and not dlg.back_btn.isVisibleTo(dlg)
+    assert dlg.create.text() == "Choose template" and not dlg.back_btn.isVisibleTo(dlg)   # user, 2026-11-25
     tpl_path = dlg.tpl.currentItem().data(0, QtCore.Qt.ItemDataRole.UserRole)
     n_tpl = len(templates.load_template(tpl_path).layers)
-    dlg.edit_template()
-    assert dlg.steps.currentWidget() is dlg.edit_page and dlg.back_btn.isVisibleTo(dlg) and not dlg.edit_btn.isVisibleTo(dlg)
+    dlg._primary()                                                      # Choose template → Edit Template
+    assert dlg.steps.currentWidget() is dlg.edit_page and dlg.back_btn.isVisibleTo(dlg) and dlg.create.text() == "Create device"
     dlg.editor.stack.list.setCurrentRow(0)
     dlg.editor.stack._delete()
     dlg.back()
@@ -224,7 +215,11 @@ def test_library_buttons_edit_template_and_new_device_from_description(cfg, monk
     assert d.save()
     assert templates.load_template(lab).description == "edited description"
     assert len([t for t in templates.list_templates() if not t.builtin]) == 1
-    d.close()
+    d.show()
+    d.desc.setPlainText("saved by the button")
+    d.save_btn.click()                                                  # Save template saves and closes the window
+    assert not d.isVisible() and d.result() == 1
+    assert templates.load_template(lab).description == "saved by the button"
     # the Edit template button opens that window (exec stubbed)
     opened = []
     monkeypatch.setattr(TemplateEditorDialog, "exec", lambda self: opened.append(self.info.path) or 0)

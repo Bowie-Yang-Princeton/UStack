@@ -8,7 +8,7 @@ from __future__ import annotations
 from .. import ebl_flow as ef
 from ..config import apply_answers
 from .style import PALETTE, Banner, Dialog, QtCore, QtGui, QtWidgets, button, label
-from .widgets import NumberField, buttons_row, clickable_rows, modernize
+from .widgets import NumberField, RuleLinks, buttons_row, clickable_rows, modernize
 
 Qt = QtCore.Qt
 STATUS = {"met": ("✓ met", "success"), "violated": ("✗ violated", "danger"), "warning": ("! below target", "warning"),
@@ -25,13 +25,13 @@ class PatternCheckDialog(Dialog):
         self.banner = Banner("", "neutral")
         self.body.addWidget(self.banner)
         self.tree = clickable_rows(QtWidgets.QTreeWidget())
-        self.tree.setHeaderLabels(["Rule", "Required", "Found", "Status", "Enter"])
+        self.tree.setHeaderLabels(["Rule", "Required", "Found", "Status", "Enter", "Lab value"])
         self.tree.setRootIsDecorated(False)
         self.tree.setWordWrap(True)
         h = self.tree.header()
         h.setStretchLastSection(False)
         h.setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeMode.Stretch)
-        for col in (1, 2, 3, 4):
+        for col in (1, 2, 3, 4, 5):
             h.setSectionResizeMode(col, QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
         self.tree.itemClicked.connect(self._clicked)
         self.body.addWidget(self.tree, 1)
@@ -62,6 +62,9 @@ class PatternCheckDialog(Dialog):
                 f.setToolTip(row.get("label") or row["rule"])
                 self.tree.setItemWidget(it, 4, f)
                 self.fields[row["key"]] = f
+            links = RuleLinks(cfg)                       # the lab value behind the row: opens the Rules window there
+            if links.set_keys(cfg.rule_refs("", [row.get("rule_id"), row.get("key")])):
+                self.tree.setItemWidget(it, 5, links)
         n = {s: sum(r["status"] == s for r in self.rows) for s in STATUS}
         tone = "warn" if (n["violated"] or n["missing"] or n["warning"]) else "ok"
         self.banner.set_tone(tone, f"{n['met']} met · {n['violated']} violated · {n['warning']} below target · {n['missing']} missing · "

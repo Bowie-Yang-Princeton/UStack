@@ -563,3 +563,71 @@ def defect_candidates(image: np.ndarray, region_px: list[tuple[float, float]] | 
         out.append({"kind": kind, "center_px": [cx / f, cy / f], "diameter_px": d, "roundness": round(roundness, 2),
                     "polygon": [(float(x) / f, float(y) / f) for x, y in cnt.reshape(-1, 2)]})
     return out
+
+
+def _lab_to_rgb8(lab: np.ndarray) -> np.ndarray:
+    """CIELab (L 0–100, OpenCV's 8-bit conventions undone) → 8-bit RGB."""
+    q = np.asarray(lab, np.float32).reshape(-1, 1, 3).copy()
+    q[..., 0] *= 255.0 / 100.0
+    q[..., 1:] += 128.0
+    bgr = cv2.cvtColor(np.clip(q, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).reshape(-1, 3).astype(float)
+    return bgr[:, ::-1].reshape(np.shape(lab))
+
+
+def flake_colours(image: np.ndarray, polygon_px: list[tuple[float, float]], max_groups: int = 3, min_frac: float = 0.12,
+                  max_side: int = 1600) -> dict:
+    """The colours of a traced flake for :mod:`ustack.optics` (user, 2026-11-24, Check thickness): its interior (eroded
+    away from the border) split into up to ``max_groups`` colour groups (terraces of different thickness), each with ≥
+    ``min_frac`` of the area: {rgb (8-bit R G B, median), frac, saturated (share of clipped pixels), seed (px, the most
+    interior point of that group)}; and the substrate colour under the flake (the quadratic illumination fit of the
+    substrate across the field, averaged under the flake): {"substrate": rgb, "groups": [...]}. Largest group first."""
+    work, f = _working_copy(image, max_side)
+    h, w = work.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    cv2.fillPoly(mask, [np.round(np.asarray(polygon_px, float) * f).astype(np.int32)], 1)
+    r = max(2, int(round(0.006 * max(h, w))))
+    inner = cv2.erode(mask, _disk(r))
+    if inner.sum() < 30:
+        inner = mask
+    if inner.sum() < 5:
+        raise ValueError("The flake is too small in this image to read its colour")
+    smooth = cv2.GaussianBlur(work, (5, 5), 1.0)
+    lab = cv2.cvtColor(smooth, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab[..., 0] *= 100.0 / 255.0
+    lab[..., 1:] -= 128.0
+    field, _sigma = _substrate_field(lab)
+    sub = _lab_to_rgb8(field[mask > 0].mean(0))
+    ys, xs = np.nonzero(inner)
+    pix = lab[ys, xs]
+    rgb = smooth[ys, xs][:, ::-1].astype(float)
+    groups = []
+    k = min(max_groups, max(1, len(pix) // 50))
+    if k > 1:
+        cv2.setRNGSeed(11)
+        _c, labels, _cent = cv2.kmeans(pix.astype(np.float32), k, None,
+                                       (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.2), 3, cv2.KMEANS_PP_CENTERS)
+        labels = labels.ravel()
+        cent = np.array([np.median(pix[labels == j], 0) for j in range(k)])
+        # groups closer than 4 ΔE are one terrace (k-means splits a smooth gradient)
+        merged = list(range(k))
+        for a in range(k):
+            for b in range(a):
+                if np.linalg.norm(cent[a] - cent[b]) < 4.0:
+                    old = merged[a]
+                    merged = [merged[b] if m == old else m for m in merged]
+        labels = np.array([merged[j] for j in labels])
+    else:
+        labels = np.zeros(len(pix), int)
+    for j in np.unique(labels):
+        sel = labels == j
+        frac = float(sel.mean())
+        if frac < min_frac:
+            continue
+        gm = np.zeros((h, w), np.uint8)
+        gm[ys[sel], xs[sel]] = 1
+        dt = cv2.distanceTransform(gm, cv2.DIST_L2, 3)
+        y, x = np.unravel_index(np.argmax(dt), dt.shape)
+        groups.append({"rgb": np.median(rgb[sel], 0), "frac": frac, "saturated": float((rgb[sel].max(1) >= 250).mean()),
+                       "seed": (x / f, y / f)})
+    groups.sort(key=lambda g: -g["frac"])
+    return {"substrate": sub, "groups": groups}

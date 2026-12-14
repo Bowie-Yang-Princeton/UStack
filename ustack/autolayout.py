@@ -105,8 +105,18 @@ def _conducting(config: LabConfig, layer) -> bool:
     return mat is not None and mat.conducting == "yes"
 
 
+def _gr(spec: DeviceSpec, config: LabConfig) -> bool:
+    """Graphene with metal gates and a 1D Hall bar (user, 2026-12-08): designed by :mod:`ustack.autolayout_gr`."""
+    from . import autolayout_gr
+    return autolayout_gr.applies(spec, config)
+
+
 def roles(spec: DeviceSpec, config: LabConfig) -> Roles:
-    """The flakes' parts in the finger-array workflow; ValueError for stacks it does not handle."""
+    """The flakes' parts in the finger-array workflow; ValueError for stacks it does not handle. (The graphene metal-gate
+    workflow's roles come from :mod:`ustack.autolayout_gr`.)"""
+    if _gr(spec, config):
+        from . import autolayout_gr
+        return autolayout_gr.roles(spec, config)
     idx = spec.layers.index
     fl = ef.step_layer(spec, "hall_bars")
     if fl is None:
@@ -149,12 +159,16 @@ class Values:
     roles: Roles = None
     target: int | None = None   # finger pairs wanted (this run)
     locked: set = field(default_factory=set)   # layers whose turn is set by their twist (shift only)
+    full_shift: float | None = None            # the lab's misalignment (``shift`` may be lowered for a retry)
     fixed_arr: fg.FingerArray | None = None    # fingers already made (or kept): not generated, the flakes placed round them
     fixed_comb: dict | None = None             # contact gate already made (or kept): {"polys", "reach"}
 
 
 def required_values(spec: DeviceSpec, config: LabConfig) -> list[MissingItem]:
     """Every lab value the auto design needs and config/ does not have (asked all at once)."""
+    if _gr(spec, config):
+        from . import autolayout_gr
+        return autolayout_gr.required_values(spec, config)
     r = roles(spec, config)
     items = []
 
@@ -1016,7 +1030,7 @@ def _device_on_array(spec, r: Roles, outlines: dict, movable: set, v: Values, ke
         results = failed[:1]
     for st in results:
         st.notes.append(f"Device layers: placed on the fingers as made ({arr.n} pairs; each holds every pair's tips).")
-        st.notes.extend(st.blockers)
+        # the blockers are said once, by ``_rank_device_states`` at the misalignment the layout is made with
         st.score -= 1e5 * bool(st.blockers)
     results.sort(key=lambda s_: -s_.score)
     return results[:keep]
@@ -1030,12 +1044,11 @@ def _cover_problems(spec, r: Roles, st: State, v: Values, outlines: dict, movabl
     out = []
     if not tw:
         return out
-    if r.tg is not None and r.tg.uid in outlines:
+    if r.tg is not None and r.tg.uid in outlines and not _dropped(v, "req:tg_covers_twisted"):
         clr = v.graphite + v.shift
         keep_off = (_grown(_landing_min(st, v), clr) if clr > 0 else _landing_min(st, v)) if st.arr is not None else []
         if not _can_hold(outlines[r.tg.uid], tw, v.shift, r.tg.uid in movable, keep_off):
-            out.append(f"{r.tg.label} cannot cover the twisted region by {v.shift:g} µm (misalignment) at any turn"
-                       + (" while keeping off the finger electrodes' landings." if keep_off else "."))
+            out.append(_tg_cover_reason(r, tw, outlines, v, movable, keep_off, clr))
     if r.mbn is not None and r.mbn.uid in outlines:
         p = v.p
         tmd = [st.outlines[d.uid] for d in r.devices]
@@ -1048,14 +1061,72 @@ def _cover_problems(spec, r: Roles, st: State, v: Values, outlines: dict, movabl
             except ValueError:
                 pass
         if not _can_hold(outlines[r.mbn.uid], base, margin, r.mbn.uid in movable):
-            box = _bbox(base)
             what = ("the device layers and the contact gate's teeth" if v.xu_margin is not None else
                     "the twisted region and the contact gate's teeth")
-            out.append(f"{r.mbn.label} cannot hold {what} (about {box[2] - box[0]:.0f} × {box[3] - box[1]:.0f} µm) by "
-                       f"{(v.xu_margin if v.xu_margin is not None else p.cg_hbn_margin) + v.shift:g} µm at any turn"
-                       + (f" (xu.middle_hbn_edge_margin_um {v.xu_margin:g} + misalignment {v.shift:g})" if v.xu_margin is not None
-                          else f" (cg.hbn_margin_um {p.cg_hbn_margin:g} + misalignment {v.shift:g})") + ".")
+            m0 = v.xu_margin if v.xu_margin is not None else p.cg_hbn_margin
+            rule = "xu.middle_hbn_edge_margin_um" if v.xu_margin is not None else "cg.hbn_margin_um"
+            f0, f1 = _size([outlines[r.mbn.uid]])
+            n0, n1 = _size(base)
+            where = "at any turn" if r.mbn.uid in movable else "where it is fixed"
+            out.append(f"{r.mbn.label} is too small: it must lie over {what} (about {n0:.0f} × {n1:.0f} µm) with "
+                       f"{m0 + v.shift:g} µm to spare on every side ({rule} = {m0:g} µm + stacking misalignment "
+                       f"stack.alignment_shift_um = {v.shift:g} µm), and this flake ({f0:.0f} × {f1:.0f} µm) does not, {where}.")
     return out
+
+
+def _size(polys: list[Poly]) -> tuple[float, float]:
+    """Length × width (µm) of a shape along its own long side (smallest enclosing rectangle)."""
+    pts = [q for p in polys for q in p]
+    if len(pts) < 3:
+        return (0.0, 0.0)
+    (_cx, _cy), (w, h), _a = cv2.minAreaRect(np.asarray(pts, np.float32))
+    return (float(max(w, h)), float(min(w, h)))
+
+
+def _tg_cover_reason(r: Roles, tw: list[Poly], outlines: dict, v: Values, movable: set, keep_off: list, clr: float) -> str:
+    """Why the top gate cannot lie over the twisted region (user, 2026-11-22: "cannot cover the twisted region by 2 µm"
+    did not say what is wrong): it is too small for it at all, too small to keep the misalignment margin, or it would reach
+    the finger electrodes' landings."""
+    tg = outlines[r.tg.uid]
+    mov = r.tg.uid in movable
+    g0, g1 = _size([tg])
+    t0, t1 = _size(tw)
+    devs = " and ".join(d.label for d in r.devices)
+    region = f"the twisted region ({t0:.0f} × {t1:.1f} µm, where {devs} overlap)"
+    where = "at any turn" if mov else "where it is fixed"
+    full = v.full_shift if v.full_shift is not None else v.shift
+    if not _can_hold(tg, tw, 0.0, mov):
+        why = (f"it is {g1:.1f} µm wide and the twisted region is {t1:.1f} µm across" if g1 < t1 + 1e-6 else
+               "its outline does not reach over all of it")
+        return (f"{r.tg.label} is too small to cover {region}: {TG_COVER_PHRASE}, and this "
+                f"flake ({g0:.0f} × {g1:.1f} µm) does not, {where}, even with no misalignment margin — {why}. A top-gate "
+                f"flake at least about {t1 + 2 * full:.0f} µm wide is needed (the twisted region plus the stacking "
+                f"misalignment stack.alignment_shift_um = {full:g} µm on each side), or a twist / device layers giving a "
+                "narrower overlap.")
+    if not _can_hold(tg, tw, v.shift, mov):
+        return (f"{r.tg.label} ({g0:.0f} × {g1:.1f} µm) covers {region} only with less than {v.shift:g} µm to spare on every "
+                f"side, {where}; the stacking misalignment (stack.alignment_shift_um = {v.shift:g} µm) needs that margin.")
+    return (f"{r.tg.label} ({g0:.0f} × {g1:.1f} µm) can cover {region}, but not while staying {clr:g} µm "
+            f"(ebl.contact_to_graphite_gate_min_um = {v.graphite:g} µm + stacking misalignment {v.shift:g} µm) away from "
+            f"where the finger electrodes land (their last {MIN_LANDING_WIDTHS} electrode widths), {where}.")
+
+
+#: Words the failure "the top gate cannot cover the twisted region" always uses: the window offers to drop that
+#: requirement (``req:tg_covers_twisted``) when a message has them (user, 2026-11-30).
+TG_COVER_PHRASE = "the top gate must lie over the whole twisted region"
+#: Weight of the twisted region the top gate should still cover when that requirement is dropped: above the cost of
+#: lying over the fingers there (avoid 0.5 × AVOID_WEIGHT per µm²), so it covers as much as its rules allow.
+TG_COVER_WANT = 2.0 * AVOID_WEIGHT
+
+
+def requirement_refs(text: str) -> list[str]:
+    """The design requirements (``config.DESIGN_REQUIREMENTS``) a failure message is about."""
+    return ["req:tg_covers_twisted"] if TG_COVER_PHRASE in (text or "") else []
+
+
+def _dropped(v: "Values", key: str) -> bool:
+    """Whether this session drops the design requirement ``key`` (``LabConfig.session_copy``)."""
+    return key in getattr(v.config, "session_ignored", ())
 
 
 def _can_hold(flake: Poly, must: list[Poly], margin: float, movable: bool, hard=()) -> bool:
@@ -1224,6 +1295,11 @@ def _teeth_estimate(spec, st: State, v: Values, n_skip: int) -> list[Poly]:
 
 def _stage_mbn(spec, r, st, v, outlines, movable, keep, check):
     p = v.p
+    if st.arr is None and v.fixed_comb is None:       # no fingers (they did not fit on fixed flakes): no contact gate either
+        out = _place_stage(st, r.mbn, Targets(must=[], margin=0.0), outlines, movable, keep, check)
+        for s2 in out:
+            s2.notes.append("No contact gate: there are no Hall-bar fingers to gate.")
+        return out
     tw = _twisted(spec, st)
     tmd = [st.outlines[d.uid] for d in r.devices]
     extra = (v.xu_margin - p.cg_hbn_margin) if v.xu_margin is not None else 0.0
@@ -1504,13 +1580,17 @@ def _stage_tg(spec, r, st, v, outlines, movable, keep, check):
 
     def accept(poly):
         return _contact_spot(poly, [], keepaway, v) is not None
-    T = Targets(must=tw, margin=v.shift, hard=hard, avoid=[(_grown(cond, clr) if clr > 0 else cond, 0.5),
+    # "covers the whole twisted region" dropped for this session (user, 2026-11-30): as much of it as the flake allows
+    loose = _dropped(v, "req:tg_covers_twisted")
+    T = Targets(must=[] if loose else tw, margin=v.shift, hard=hard, want=[(tw, TG_COVER_WANT)] if loose else [],
+                avoid=[(_grown(cond, clr) if clr > 0 else cond, 0.5),
                                                           (_grown(_landing_zones(st, v), clr) if clr > 0 else _landing_zones(st, v), 1.0)],
                 blocked=_grown(keepaway, v.gclr + v.shift), expose_need=need, accept=accept, locked=tuple(v.locked),
                 accept_key=("tg", _pkey(keepaway)))
     bg_dir = _stick_dir(st.outlines[r.bg.uid], tw, clr) if r.bg is not None and r.bg.uid in st.outlines else None
     placed = []
-    if r.tg.uid in movable and r.tg.uid not in v.locked and tw:
+    # (with the cover requirement dropped, the search — which covers as much as it can — not the slide-out placement)
+    if r.tg.uid in movable and r.tg.uid not in v.locked and tw and not loose:
         centre = geo.centroid(max(tw, key=lambda q: abs(geo.poly_area(q))))
         if bg_dir is not None:
             base = -bg_dir
@@ -1559,6 +1639,13 @@ def _stage_tg(spec, r, st, v, outlines, movable, keep, check):
                                 + f": no placement {GATE_MIN_APART_DEG:.0f}° or more apart met the rules.")
             else:
                 s2.notes.append(f"{r.tg.label} sticks out {apart:.0f}° away from {r.bg.label}.")
+        if loose and tw:
+            tw_reg = geo.regions(tw).merged()
+            a_tw = geo.area(tw_reg)
+            frac = geo.area(tw_reg & geo.region(s2.outlines[r.tg.uid])) / a_tw if a_tw > 0 else 1.0
+            if frac < 0.999:
+                s2.notes.append(f"{r.tg.label} covers {frac * 100:.0f} % of the twisted region (\"{TG_COVER_PHRASE}\" "
+                                "ignored in this session): the rest of the channel is not top-gated.")
         if spot is not None:
             s2.zones["tg"] = spot
         else:
@@ -1670,10 +1757,16 @@ def _evaluate(spec, r: Roles, st: State, v: Values, config: LabConfig) -> Candid
 # ====================================================================== entry point
 def auto_design(spec: DeviceSpec, config: LabConfig, flow: ef.Flow | None = None, movable: set | None = None,
                 keep_twist: bool = True, thorough: bool = False, progress=None, cancelled=None,
-                pairs: int | None = None, debug=None, fixed: dict | None = None) -> list[Candidate]:
+                pairs: int | None = None, debug=None, fixed: dict | None = None, level_gate: bool | None = None,
+                longer: bool = True) -> list[Candidate]:
     """Placements of the movable flakes (turn + shift of each traced border), best first (at most 3). ``movable`` =
     layer uids the design may move (default: every flake with a traced border); ``progress(text, fraction)``;
-    ``cancelled()`` → True stops (raises :class:`Cancelled`)."""
+    ``cancelled()`` → True stops (raises :class:`Cancelled`). A graphene metal-gate stack is designed by
+    :func:`ustack.autolayout_gr.auto_design` (``pairs`` = probe arms at most)."""
+    if _gr(spec, config):
+        from . import autolayout_gr
+        return autolayout_gr.auto_design(spec, config, flow, movable, keep_twist, thorough, progress, cancelled, pairs, debug, fixed,
+                                         longer=longer, **({'level_gate': level_gate} if level_gate is not None else {}))
     t0 = time.time()
     r = roles(spec, config)
     v = _values(spec, config, r, flow)
@@ -1704,9 +1797,8 @@ def auto_design(spec: DeviceSpec, config: LabConfig, flow: ef.Flow | None = None
     pre = ef.apply_device_twist(s0, ref_image_angle=0.0 if devs and devs[0] in movable else None,
                                 skip={u for u in tied if u not in movable})
     outlines = {l.uid: [tuple(map(float, q)) for q in s0.layer(l.uid).outline] for l in r.flakes}
-    if not movable & set(outlines):
-        raise ValueError("No flake may move: every flake is fixed (on the chip in Stage 2, or unticked). Tick the flakes the "
-                         "design may place.")
+    # every flake fixed (unticked / on the chip) is allowed (user, 2026-11-22): nothing is placed, the run gives the
+    # preliminary metal (fingers, contact gate, gate contacts) on the flakes as they are (``_auto_design``)
     beams = dict(device=3, bbn=2, bg=1, mbn=2, rest=1) if thorough else dict(device=2, bbn=1, bg=1, mbn=1, rest=1)
     # the top gate before the middle hBN: each middle-hBN placement is then kept only if its contact-gate electrodes land
     # off the top gate (where the contact-gate leads end depends on the middle hBN's corners; the other order failed
@@ -1734,6 +1826,7 @@ def auto_design(spec: DeviceSpec, config: LabConfig, flow: ef.Flow | None = None
 
 
 def _auto_design(spec, config, r, v, outlines, movable, keep_twist, beams, plan, total, check, progress, pairs, debug, t0):
+    all_fixed = not (movable & set(outlines))
 
     def say(i, text):
         if progress is not None:
@@ -1753,7 +1846,16 @@ def _auto_design(spec, config, r, v, outlines, movable, keep_twist, beams, plan,
             pool = _device_stage(spec, r, outlines, movable, v, keep_twist, beams["device"], check, pairs) or \
                 _device_stage(spec, r, outlines, movable, v, keep_twist, 1, check, None)
             got = max((s_.arr.n for s_ in pool if s_.arr is not None), default=0)
-            if got < pairs:
+            if got < pairs and all_fixed and got:
+                # every flake fixed (user, 2026-11-22): a preliminary design with as many pairs as the flakes hold — the
+                # count asked is a request, not a rule
+                if not any(s_.arr is not None and s_.arr.n == got for s_ in pool):
+                    pool = _device_stage(spec, r, outlines, movable, v, keep_twist, 1, check, None)
+                v.target = got
+                for s_ in pool:
+                    s_.notes.append(f"{pairs} finger pairs were asked; the device layers where they are fixed hold at most "
+                                    f"{got}: the preliminary design has {got}.")
+            elif got < pairs:
                 raise ValueError(f"No overlap of the device layers holds {pairs} finger pairs"
                                  + (f" (at most {got} fit with these flakes)." if got else "."))
         else:
@@ -1771,11 +1873,13 @@ def _auto_design(spec, config, r, v, outlines, movable, keep_twist, beams, plan,
                     for s_ in pool:
                         s_.notes.append(f"The bond pads take {cap} finger pairs; these device layers hold at most {most}.")
         if not pool:
-            raise ValueError("No overlap of the device layers holds even one finger pair.")
+            raise ValueError("The device layers where they are fixed overlap too little for even one finger pair." if all_fixed
+                             else "No overlap of the device layers holds even one finger pair.")
     # the stacking misalignment is added to every margin; when no layout keeps all of it, the run is repeated with half,
     # then none (user, 2026-11-22: the lab's own design on these flakes keeps the lab's margins, not the full misalignment
     # on top of each) — each candidate says which was used
     full = v.shift
+    v.full_shift = full
     levels = [full] + ([round(full / 2, 3), 0.0] if full > 0 else [])
     reasons = []
     for n_lvl, lvl in enumerate(levels):
@@ -1783,28 +1887,38 @@ def _auto_design(spec, config, r, v, outlines, movable, keep_twist, beams, plan,
         # the backtracking an attempt may spend before the next, smaller margin is tried (the last attempt: as much as
         # it needs) — a margin that cannot work is given up quickly (user, 2026-11-22: keep the run time)
         budget = None if n_lvl == len(levels) - 1 else n_lvl + 1
+        last = n_lvl == len(levels) - 1
         states = _rank_device_states(spec, r, pool, v, outlines, movable, beams["device"])
         if all(s_.blockers for s_ in states):
             reasons.append(f"misalignment {lvl:g} µm: " + " ".join(states[0].blockers))
-            continue
+            if not (all_fixed and last):
+                continue
+            for s_ in states:                         # every flake fixed: designed anyway (the problem is in its notes)
+                s_.blockers = []
         try:
             cands = _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, check, say, debug, t0, states,
-                                  budget)
+                                  budget, keep_failed=all_fixed and last)
         except ValueError as exc:
             reasons.append(f"misalignment {lvl:g} µm: {exc}")
             continue
         if lvl < full:
             for c in cands:
-                c.notes.insert(0, f"Misalignment margin {lvl:g} µm of the lab's {full:g} µm (stack.alignment_shift_um): with "
-                               "the full margin on every flake no layout exists.")
+                c.notes.insert(0, f"Misalignment margin {lvl:g} µm of the lab's {full:g} µm (stack.alignment_shift_um): "
+                               + ("the flakes where they are fixed do not keep the full margin." if all_fixed else
+                                  "with the full margin on every flake no layout exists."))
                 c.score = c.score[:1] + (-levels.index(lvl),) + c.score[1:]
         return cands
     twist = [f"{d.label} {d.twist_deg.value:g}°" for d in r.devices if d.twist_deg.value]
-    raise ValueError("No layout: " + " · ".join(reasons[:3]) + (f" (twist: {', '.join(twist)})" if twist else "")
+    # the reason at the smallest margin tried is the one that matters (the larger margins fail at least as much)
+    tried = (f" (Tried with the lab's stacking misalignment margin of {full:g} µm, then "
+             + ", then ".join(f"{x:g} µm" for x in levels[1:]) + ".)") if len(levels) > 1 else ""
+    last = reasons[-1].split(": ", 1)[1] if reasons and ": " in reasons[-1] else (reasons[-1] if reasons else "")
+    raise ValueError("No layout: " + last + tried + (f" Twist: {', '.join(twist)}." if twist else "")
                      + " Use larger flakes, another twist, or lower the margins in Rules / Preset dimensions.")
 
 
-def _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, check, say, debug, t0, states, budget=None):
+def _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, check, say, debug, t0, states, budget=None,
+                  keep_failed=False):
     fails = []
     keys = {"bbn": "bbn", "bg": "bg", "mbn": "mbn"}
 
@@ -1839,13 +1953,21 @@ def _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, che
     while i < len(plan):
         nxt = []
         keep = keys.get(plan[i].split(":")[0], "rest")
-        stage_fails = []
+        stage_fails, bad = [], []
         for st in inputs[i]:
             got = run(i, st, beams[keep] * widened.get(i, 1))
             if not got:
                 stage_fails.append(st.failed or "no placement meets the rules")
             nxt += [g for g in got if not g.failed] or []
             stage_fails += [g.failed for g in got if g.failed]
+            bad += [g for g in got if g.failed]
+        if not nxt and keep_failed and bad:
+            # every flake fixed (user, 2026-11-22): a preliminary design whatever the rules say — the problem is reported
+            for g in bad:
+                g.notes.append(f"Problem (fixed flakes): {g.failed}.")
+                g.failed = ""
+                g.score -= 1e5
+            nxt = bad
         if debug is not None:
             debug(plan[i], len(inputs[i]), len(nxt), stage_fails)
         if not nxt:
@@ -1853,6 +1975,11 @@ def _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, che
             back = next((j for j in range(i - 1, 0, -1) if j not in widened), None)
             if budget is not None and len(widened) >= budget:
                 back = None                            # this attempt's backtracking is spent
+                what = plan[i].split(":")[0]
+                label = {"bbn": r.bbn, "bg": r.bg, "mbn": r.mbn, "tbn": r.tbn, "tg": r.tg}.get(what) or spec.layer(plan[i].split(":")[-1])
+                raise ValueError(f"No layout meets the rules at {label.label if label is not None else what}: "
+                                 + "; ".join(sorted(set(fails))[:3]))
+            if back is None:                           # every earlier stage widened already: nothing left to try
                 what = plan[i].split(":")[0]
                 label = {"bbn": r.bbn, "bg": r.bg, "mbn": r.mbn, "tbn": r.tbn, "tg": r.tg}.get(what) or spec.layer(plan[i].split(":")[-1])
                 raise ValueError(f"No layout meets the rules at {label.label if label is not None else what}: "
@@ -1866,6 +1993,9 @@ def _later_stages(spec, config, r, v, outlines, movable, beams, plan, total, che
     say(total, "Checking the candidates (rules, electrode landings) …")
     cands = sorted((_evaluate(spec, r, st, v, config) for st in states), key=lambda c: c.score, reverse=True)
     for c in cands:
+        if not (movable & set(outlines)):
+            c.notes.insert(0, "Every flake fixed: nothing moved — a preliminary design of the Hall-bar fingers, the contact "
+                           "gate and the gate contacts on the flakes as they are.")
         c.notes.append(f"Designed in {time.time() - t0:.0f} s.")
     return cands[:3]
 
@@ -1881,8 +2011,11 @@ def made_patterns(spec: DeviceSpec, flow: ef.Flow | None) -> dict:
     by hand), in the Flake-layout frame: {"hall_bars": {"array", "source", "made", "text"}, "contact_gate": {"polys",
     "reach", "source", "made", "text"}}. Source "stage2" = generated in Stage 2 (as found written when located; mapped
     through the frame the flakes on the chip set), else "plan" = the auto design applied last. "made" = a later Stage 2
-    step already has images or found flakes (the pattern is on the chip): the window ticks it by default."""
+    step already has images or found flakes (the pattern is on the chip): the window ticks it by default. Nothing for the
+    graphene metal-gate workflow (no finger array)."""
     out: dict = {}
+    if flow is not None and ef.gr_mode(flow):
+        return out
     if flow is not None:
         view = ef.layout_view(spec, flow)
         frame = ef._pattern_frame(spec, flow, view)
@@ -1929,13 +2062,16 @@ def made_patterns(spec: DeviceSpec, flow: ef.Flow | None) -> dict:
     return out
 
 
-def apply_candidate(spec: DeviceSpec, cand: Candidate, cands: list | None = None) -> list[str]:
+def apply_candidate(spec: DeviceSpec, cand: Candidate, cands: list | None = None, _base: bool = False) -> list[str]:
     """Put each flake's traced border (and its image) where the candidate has it and keep its planned metal (fingers,
     contact gate, gate-contact places; Flake-layout frame) in ``spec.stage2["auto_design"]`` — shown in Flake layout, the
     Structure tab and the auto design window until Stage 2 generates those patterns (``ebl_flow.layout_patterns``).
     ``cands`` (the run's layouts) are kept with it, so the window offers them again (user, 2026-11-22). The borders go to
     the candidate's outlines as they are (the rigid move from where each border is now), so any layout of the list can be
-    applied after another. Returns the uids moved."""
+    applied after another. Returns the uids moved. (A graphene metal-gate layout: :func:`ustack.autolayout_gr.apply_candidate`.)"""
+    if getattr(cand, "kind", "") == "gr" and not _base:
+        from . import autolayout_gr
+        return autolayout_gr.apply_candidate(spec, cand, cands)
     keep = list(cands) if cands else [cand]
     spec.stage2[ef.AUTO_PLAN_KEY] = {
         "fingers": [[list(map(float, q)) for q in poly] for poly in cand.fingers],
@@ -1975,7 +2111,11 @@ def saved_candidates(spec: DeviceSpec) -> tuple[list, int]:
     out = []
     for d in plan.get("candidates") or []:
         try:
-            out.append(Candidate.from_json(d))
+            if d.get("kind") == "gr":
+                from .autolayout_gr import GrCandidate
+                out.append(GrCandidate.from_json(d))
+            else:
+                out.append(Candidate.from_json(d))
         except (KeyError, TypeError, ValueError):
             continue
     return out, int(plan.get("applied", 0) or 0)

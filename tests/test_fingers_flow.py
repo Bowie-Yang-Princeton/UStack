@@ -285,8 +285,7 @@ def test_flow_panel_generates_and_edits_on_the_canvas(cfg):
     assert p.cards["electrodes"].get("flake_list") is None
     p.toggle_card("electrodes")
     assert p.cards["electrodes"]["flake_list"] is not None
-    p.select_step("classic")
-    assert p.stack.currentIndex() == 1 and w.stage2_panel.active
+    assert "classic" not in ticks                                  # the old graphene step is gone (user, 2026-11-23)
     p.select_step(None)
     w.dirty = False
     w.close()

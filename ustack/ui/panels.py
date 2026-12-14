@@ -13,7 +13,7 @@ from ..model import CONTACT_SCHEMES, FAMILIES, GATE_FUNCTIONS, HALL_BAR_FIELDS, 
 from ..validation import apply_spec_answers, validate_stage1
 from .dialogs import ConfigureDialog, MissingValuesDialog
 from .style import Banner, Card, ComboBox, PALETTE, Pill, QtCore, QtGui, QtWidgets, button, clear_layout, label, scroll
-from .widgets import NumberField, buttons_row, modernize, row, save_file
+from .widgets import RULE_ROLE, NumberField, RuleLinkDelegate, buttons_row, modernize, row, save_file
 
 Qt = QtCore.Qt
 
@@ -137,18 +137,24 @@ SEV_COLOR = {"error": "danger", "missing": "warning", "warning": "warning", "inf
 
 
 class IssueList(QtWidgets.QListWidget):
-    """Findings as wrapped lines, coloured by severity; each row carries data for a click."""
+    """Findings as wrapped lines, coloured by severity; each row carries data for a click. With ``config`` set, a row
+    about a lab value (its rule, or a rule id / preset key in its text) shows a "Rule › …" link under it that opens the
+    Rules window there (user, 2026-11-22)."""
 
-    def __init__(self):
+    def __init__(self, config=None):
         super().__init__()
+        self.config = config
+        self.setItemDelegate(RuleLinkDelegate(self, lambda: self.config))
         self.setWordWrap(True)
         self.setUniformItemSizes(False)
         self.setResizeMode(QtWidgets.QListView.ResizeMode.Adjust)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.ExtendedSelection)   # Shift / Ctrl-click: several
 
-    def add(self, severity: str, text: str, data=None, tip: str = "") -> QtWidgets.QListWidgetItem:
+    def add(self, severity: str, text: str, data=None, tip: str = "", rules=()) -> QtWidgets.QListWidgetItem:
         it = QtWidgets.QListWidgetItem(f"{severity.upper()} · {text}")
+        if self.config is not None and severity in ("error", "warning", "missing", "accepted"):
+            it.setData(RULE_ROLE, self.config.rule_refs(text, rules))
         it.setForeground(QtGui.QColor(PALETTE[SEV_COLOR.get(severity, "text")]))
         it.setData(Qt.ItemDataRole.UserRole, data)
         it.setToolTip(tip or text)
@@ -173,7 +179,7 @@ class CheckPanel(QtWidgets.QWidget):
                                                  "passes validation (asks once for lab values and your physics choices)", "check"),
                                           button("Validate", self.run, None, "Check the specification (Ctrl+R)"),
                                           button("Fill in missing…", self.fill_missing, None, "Enter the values the checks need")))
-        self.tree = IssueList()
+        self.tree = IssueList(app.config)
         self.tree.setMinimumHeight(300)
         self.tree.itemClicked.connect(self._clicked)
         card.layout.addWidget(self.tree)
@@ -198,7 +204,8 @@ class CheckPanel(QtWidgets.QWidget):
         spec.validation = self.report.to_json()
         self.tree.clear()
         for i in self.report.issues:
-            self.tree.add(i.severity, i.message, i.layer, i.message + (f"\nRule: {i.rule} ({i.rule_status})" if i.rule else ""))
+            self.tree.add(i.severity, i.message, i.layer, i.message + (f"\nRule: {i.rule} ({i.rule_status})" if i.rule else ""),
+                          rules=[i.rule])
         tone = "ok" if self.report.ok else "warn"
         self.pill.set_tone(tone, self.report.summary())
         self.flakes.clear()

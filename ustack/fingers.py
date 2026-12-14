@@ -86,6 +86,8 @@ class FingerParams:
     length_top: float | None = None          # set by fit_finger_lengths: the top / bottom column's own length
     length_bottom: float | None = None
     lengths: dict | None = None              # each finger's own length ("top:3" → µm; user, 2026-11-20: they may differ)
+    bends: dict | None = None                # a finger bent round a bubble ("top:3" → [[t, du], …]: sideways offset du µm at
+                                             # t µm from the tip, along v; user, 2026-11-24) — fit_bends
 
     KEYS = {"width": "fingers.width_um", "pitch": "fingers.pitch_um", "gap": "fingers.column_gap_um",
             "min_overlap": "fingers.min_overlap_um", "straight": "fingers.straight_um", "length": "fingers.length_um",
@@ -94,7 +96,7 @@ class FingerParams:
             "land_from_tip": "electrodes.land_from_tip_um", "contact_size": "electrodes.bg_contact_um",
             "contact_clearance": "electrodes.gate_contact_clearance_um", "bbn_margin": "fingers.bbn_margin_um",
             "cg_hbn_margin": "cg.hbn_margin_um", "cg_tmd_gap": "cg.bus_tmd_gap_um"}
-    FITTED = ("length_top", "length_bottom", "lengths")
+    FITTED = ("length_top", "length_bottom", "lengths", "bends")
 
     def length_of(self, column: str) -> float:
         """Tip-to-far-end length of a column's fingers (fitted to the bottom hBN, else the preset)."""
@@ -127,6 +129,10 @@ class FingerParams:
         out = {k: getattr(self, k) for k in (*self.KEYS, *self.FITTED)}
         if out.get("lengths") is not None:
             out["lengths"] = dict(out["lengths"])
+        if out.get("bends") is not None:
+            out["bends"] = {k: [[round(float(a), 4), round(float(b), 4)] for a, b in v] for k, v in out["bends"].items()}
+        else:
+            out.pop("bends", None)
         return out
 
 
@@ -238,8 +244,78 @@ class FingerArray:
             hull = cv2.convexHull(np.array([(u - w2, vb), (u + w2, vb), (u + nu * w2, vb + nv * w2),
                                             (u - nu * w2, vb - nv * w2)], np.float64).astype(np.float32))
             local.insert(geo.polygon([tuple(map(float, q[0])) for q in hull]))
+        bend = self.bend_of(column, i)
+        centre = [(u, v0), (u, vb), (uf, vf)]
+        if bend is not None:                         # bent round a bubble: every point moved sideways by the bend at its height
+            local = self._warp(local.merged(), column, i, length, bend)
+            ts = sorted({0.0, straight, *[t for t in bend[0] if 0 < t < length], length})
+            centre = [self._bent_point(column, i, length, bend, t) for t in ts]
+            (a, b), (c_, d_) = centre[-2], centre[-1]
+            n2 = math.hypot(c_ - a, d_ - b) or 1.0
+            du, dv = (c_ - a) / n2, (d_ - b) / n2
         reg = self.region_to_chip(local)
-        return Finger(column, i, geo.to_polys(reg)[0], self.to_chip([(u, v0), (u, vb), (uf, vf)]), self.dir_chip(du, dv))
+        return Finger(column, i, geo.to_polys(reg)[0], self.to_chip(centre), self.dir_chip(du, dv))
+
+    # -------------------------------------------------------------- bends round bubbles (user, 2026-11-24)
+    def bend_of(self, column: str, i: int):
+        b = (self.params.bends or {}).get(f"{column}:{i}")
+        if not b:
+            return None
+        arr = np.asarray(b, float)
+        return arr[:, 0], arr[:, 1]
+
+    def centre_u(self, column: str, i: int, t, length: float | None = None):
+        """The unbent finger's centre (local u) at ``t`` µm from the tip (along v), and its slope du/dt."""
+        p = self.params
+        L = p.length_at(column, i) if length is None else float(length)
+        straight = min(p.straight, L)
+        u = self.u_of(i)
+        if L <= straight:
+            return np.full(np.shape(t), u), np.zeros(np.shape(t))
+        uf = self.far_u(u, L, straight)
+        h = min(p.far_width, (L - straight) / 2)
+        t = np.asarray(t, float)
+        r = np.clip((t - straight) / max(L - h - straight, 1e-9), 0.0, 1.0)
+        slope = np.where((t > straight) & (t < L - h), (uf - u) / max(L - h - straight, 1e-9), 0.0)
+        return u + (uf - u) * r, slope
+
+    @staticmethod
+    def _bend_at(bend, t):
+        ts, ds = bend
+        d = np.interp(t, ts, ds)
+        eps = 0.02
+        s = (np.interp(np.asarray(t) + eps, ts, ds) - np.interp(np.asarray(t) - eps, ts, ds)) / (2 * eps)
+        return d, s
+
+    def _bent_point(self, column, i, length, bend, t) -> tuple[float, float]:
+        p = self.params
+        sgn = 1.0 if column == "top" else -1.0
+        uc, _s0 = self.centre_u(column, i, t, length)
+        d, _s = self._bend_at(bend, t)
+        return (float(uc + d), sgn * (p.gap / 2 + t))
+
+    def _warp(self, local: kdb.Region, column: str, i: int, length: float, bend) -> kdb.Region:
+        """The finger (local frame) bent: each point moved along u by the bend at its height, its distance from the centre
+        line scaled so the width across the bent finger stays as drawn."""
+        p = self.params
+        sgn = 1.0 if column == "top" else -1.0
+        out = kdb.Region()
+        for poly in geo.to_polys(local):
+            pts = []
+            n = len(poly)
+            for k in range(n):                       # densify: a straight edge must follow the bend
+                (x0, y0), (x1, y1) = poly[k], poly[(k + 1) % n]
+                m = max(1, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / 0.15)))
+                pts += [(x0 + (x1 - x0) * j / m, y0 + (y1 - y0) * j / m) for j in range(m)]
+            a = np.asarray(pts, float)
+            t = np.clip(sgn * a[:, 1] - p.gap / 2, 0.0, None)
+            uc, s0 = self.centre_u(column, i, t, length)
+            d, s = self._bend_at(bend, t)
+            k_ = np.sqrt(1 + (s0 + s) ** 2) / np.sqrt(1 + s0 ** 2)
+            a[:, 0] = uc + d + (a[:, 0] - uc) * k_
+            simp = cv2.approxPolyDP(a.astype(np.float32).reshape(-1, 1, 2), 0.004, True).reshape(-1, 2)
+            out.insert(geo.polygon([tuple(map(float, q)) for q in simp]))
+        return out.merged()
 
     def strip(self, i: int, overlap: float | None = None) -> Poly:
         """The pair strip of finger pair ``i`` (channel + overlap of each tip), chip µm."""
@@ -257,14 +333,15 @@ class FingerArray:
 
     def point_at(self, finger: Finger, dist_from_tip: float) -> tuple[float, float]:
         """The point on a finger's centre line ``dist_from_tip`` from the tip (measured along v)."""
-        p = self.params
-        length, straight = p.length_at(finger.column, finger.index), p.straight_at(finger.column, finger.index)
-        t, b, f = finger.centreline
-        if dist_from_tip <= straight or length <= straight:
-            r = min(dist_from_tip / max(straight, 1e-9), 1.0)
-            return (t[0] + (b[0] - t[0]) * r, t[1] + (b[1] - t[1]) * r)
-        r = min((dist_from_tip - straight) / (length - straight), 1.0)
-        return (b[0] + (f[0] - b[0]) * r, b[1] + (f[1] - b[1]) * r)
+        loc = np.asarray(self.to_local(finger.centreline), float)
+        t = np.abs(loc[:, 1]) - self.params.gap / 2
+        d = min(max(dist_from_tip, float(t[0])), float(t[-1]))
+        (pt,) = self.to_chip([(float(np.interp(d, t, loc[:, 0])), float(np.interp(d, t, loc[:, 1])))])
+        return pt
+
+    def dist_of(self, finger: Finger) -> list[float]:
+        """Each centre-line point's distance from the tip (along v)."""
+        return [abs(q[1]) - self.params.gap / 2 for q in self.to_local(finger.centreline)]
 
     def to_json(self) -> dict:
         return {"center": [round(self.center[0], 4), round(self.center[1], 4)], "angle_deg": round(self.angle_deg, 4), "n": self.n,
@@ -435,6 +512,233 @@ def fit_finger_lengths(arr: FingerArray, bbn_polys: list[Poly], margin: float, s
     return out, notes
 
 
+#: Bends round bubbles: the heights (µm along the fingers) the packing is solved at.
+BEND_STEP_UM = 0.25
+
+
+def _spread(x: np.ndarray, gaps: np.ndarray) -> np.ndarray:
+    """The centres nearest ``x`` (least squares) with y[i+1] − y[i] ≥ gaps[i]: isotonic regression (pool adjacent
+    violators) on x minus the cumulative gaps."""
+    off = np.r_[0.0, np.cumsum(gaps)]
+    z = list(np.asarray(x, float) - off)
+    blocks = []                                      # [sum, count]
+    for v in z:
+        blocks.append([v, 1])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] > blocks[-1][0] / blocks[-1][1]:
+            s_, c_ = blocks.pop()
+            blocks[-1][0] += s_
+            blocks[-1][1] += c_
+    out = []
+    for s_, c_ in blocks:
+        out += [s_ / c_] * c_
+    return np.asarray(out) + off
+
+
+def _pack_level(x: np.ndarray, w: np.ndarray, forbid: list[tuple[float, float]], spacing: float, side: dict | None = None):
+    """Centres y (sorted like ``x``) off the ``forbid`` intervals (for centres), each pair ≥ (w_i + w_j)/2 + ``spacing``
+    apart, moving as little as possible: per interval, the fingers in it go to its nearer sides (every split tried), the
+    neighbours pushed along. ``side`` {index: −1 | +1} fixes the side a finger passes on (one side all the way past an
+    obstacle). None when no split works."""
+    y = x.astype(float).copy()
+    n = len(y)
+
+    def gap(i):                                     # centre distance needed between finger i and i + 1
+        return (w[i] + w[i + 1]) / 2 + spacing
+
+    def bad(pos):
+        return any(a < q < b for q in pos for a, b in forbid)
+
+    for a, b in sorted(forbid):
+        inside = [i for i in range(n) if a < y[i] < b]
+        if not inside:
+            continue
+        best = None
+        for k in range(len(inside) + 1):            # the first k go left of the interval, the rest right
+            z = y.copy()
+            left, right = inside[:k], inside[k:]
+            if side and (any(side.get(i) == 1 for i in left) or any(side.get(i) == -1 for i in right)):
+                continue
+            if left:
+                j = left[-1]
+                z[j] = min(z[j], a)
+                for i in range(j - 1, -1, -1):
+                    z[i] = min(z[i], z[i + 1] - gap(i))
+            if right:
+                j = right[0]
+                z[j] = max(z[j], b)
+                for i in range(j + 1, n):
+                    z[i] = max(z[i], z[i - 1] + gap(i - 1))
+            if left and right and z[right[0]] - z[left[-1]] < gap(left[-1]) - 1e-9:
+                continue
+            if bad(z):
+                continue
+            cost = float(((z - x) ** 2).sum())
+            if best is None or cost < best[0]:
+                best = (cost, z)
+        if best is None:
+            return None
+        y = best[1]
+    if bad(y) or any(y[i + 1] - y[i] < gap(i) - 1e-6 for i in range(n - 1)):
+        return None
+    return y
+
+
+def fit_bends(arr: FingerArray, avoid: kdb.Region, spacing: float, max_bend_deg: float = 20.0,
+              straight_to: dict[str, float] | None = None) -> tuple[dict, list[str]]:
+    """Fingers bent round bubbles / cracks (user, 2026-11-24: "route its way around … instead of stopping right in front
+    of it; rerouting changes the shape of the other fingers as well"). Per column, at every height t (µm from the tips,
+    along v) where ``avoid`` (chip µm, already grown by the clearance) lies across the fingers, the fingers present there
+    are packed into the free gaps (:func:`_pack_level`: each centre off the obstacle by half its width, ``spacing`` between
+    neighbours, moving as little as possible — the neighbours move aside too). Each finger's offset then ramps in and out
+    at no more than ``max_bend_deg`` from its own direction (a gentle bend, not a turn like an electrode's), and must be 0
+    up to ``straight_to[column]`` (over the twisted region and the contact-gate teeth). A column whose obstacles cannot be
+    passed that way is left straight (its fingers stop before them, :func:`fit_finger_lengths`). Returns ({"top:i": [[t,
+    du], …]}, notes). Widths, pitch and lengths are not changed: only the path."""
+    p = arr.params
+    tanb = math.tan(math.radians(max_bend_deg))
+    t_rel = kdb.ICplxTrans(1.0, arr.angle_deg, False, geo.to_dbu(arr.center[0]), geo.to_dbu(arr.center[1])).inverted()
+    loc = avoid.transformed(t_rel).merged()
+    bends: dict = {}
+    notes: list[str] = []
+    if loc.is_empty():
+        return bends, notes
+    for column in ("top", "bottom"):
+        poll()
+        sgn = 1.0 if column == "top" else -1.0
+        L = np.array([p.length_at(column, i) for i in range(arr.n)])
+        t0 = float((straight_to or {}).get(column, p.straight))
+        ts = np.arange(0.0, float(L.max()) + BEND_STEP_UM, BEND_STEP_UM)
+        need: dict[int, dict[float, float]] = {}
+        hit_levels = []
+        bx0, by0, bx1, by1 = geo.bbox(loc)
+        for t in ts:
+            v = sgn * (p.gap / 2 + t)
+            if not (by0 - BEND_STEP_UM <= v <= by1 + BEND_STEP_UM):
+                continue
+            h_ = BEND_STEP_UM / 2 + 0.01                 # the whole slab between this height and the next ones
+            band = geo.region([(bx0 - 1, v - h_), (bx1 + 1, v - h_), (bx1 + 1, v + h_), (bx0 - 1, v + h_)]) & loc
+            if band.is_empty():
+                continue
+            here = [i for i in range(arr.n) if L[i] > t]
+            if not here:
+                continue
+            xs = np.array([float(arr.centre_u(column, i, t)[0]) for i in here])
+            ws = np.array([(p.width if t <= p.straight_at(column, i) else p.far_width)
+                           * math.sqrt(1 + float(arr.centre_u(column, i, t)[1]) ** 2) for i in here])
+            forbid = []
+            for poly in geo.to_polys(band.merged()):
+                us = [q[0] for q in poly]
+                forbid.append((min(us), max(us)))
+            # a centre must keep half its width off the obstacle: the widest finger's half width (each interval)
+            half = float(ws.max()) / 2 / math.cos(math.radians(max_bend_deg)) + 0.02
+            forbid = [(a - half, b + half) for a, b in forbid]
+            if not any(a < q < b for q in xs for a, b in forbid):
+                continue
+            hit_levels.append((float(t), here, xs, ws, forbid))
+        # across a bent stretch the gap is measured at an angle: pack as if every finger were bent the most
+        sec = 1.0 / math.cos(math.radians(max_bend_deg))
+        side: dict[int, int] = {}
+        for _pass in range(2):                       # 2nd pass: each finger passes on one side all the way (the first
+            need = {}                                # pass's side over most of the obstacle)
+            for t, here, xs, ws, forbid in hit_levels:
+                y = _pack_level(xs, ws * sec, forbid, spacing * sec + 0.02, {here.index(i): v for i, v in side.items() if i in here})
+                if y is None:
+                    need = None
+                    break
+                for i, yi, xi in zip(here, y, xs):
+                    if abs(yi - xi) > 1e-6:
+                        need.setdefault(i, {})[t] = float(yi - xi)
+            if need is None or _pass == 1:
+                break
+            side = {i: (1 if sum(req.values()) > 0 else -1) for i, req in need.items()
+                    if any(v > 0 for v in req.values()) and any(v < 0 for v in req.values())}
+            if not side:
+                break
+        if not hit_levels:
+            continue
+        if need is None:
+            notes.append(f"{column.capitalize()} column: the bubbles / cracks leave no room to bend the fingers round them "
+                         f"({spacing:g} µm between fingers): they stop before them.")
+            continue
+        sec = 1.0 / math.cos(math.radians(max_bend_deg))
+
+        def envelopes(need):
+            out = {}
+            for i, req in need.items():
+                tt = np.array(sorted(req))
+                dd = np.array([req[k] for k in tt])
+                pos = np.where(dd > 0, dd, 0.0)
+                neg = np.where(dd < 0, dd, 0.0)
+                env_p = np.max(pos[None, :] - np.abs(ts[:, None] - tt[None, :]) * tanb, axis=1).clip(min=0.0)
+                env_n = np.min(neg[None, :] + np.abs(ts[:, None] - tt[None, :]) * tanb, axis=1).clip(max=0.0)
+                if np.any((env_p > 1e-6) & (env_n < -1e-6)):
+                    return None                          # pushed both ways close together
+                prof = env_p + env_n
+                end = ts >= L[i] - min(p.far_width, L[i] / 2) - 0.5   # the square end runs along v: no bend there
+                if end.any():
+                    prof[end] = prof[np.argmax(end)]
+                if np.any(np.abs(prof[ts < t0]) > 1e-6):  # would bend over the twisted region / the teeth
+                    return None
+                out[i] = prof
+            return out
+
+        def crowded(col_bends):
+            """Heights where the ramps (starting at different heights) bring two fingers too close."""
+            slope = {i: np.gradient(prof, ts) for i, prof in col_bends.items()}
+            bad = []
+            for t_k, t in enumerate(ts):
+                here = [i for i in range(arr.n) if L[i] > t]
+                ys, ws = [], []
+                for i in here:
+                    c, s0 = arr.centre_u(column, i, t)
+                    tot = float(s0) + (float(slope[i][t_k]) if i in slope else 0.0)
+                    ys.append(float(c) + (col_bends[i][t_k] if i in col_bends else 0.0))
+                    ws.append(((p.width if t <= p.straight_at(column, i) else p.far_width) + spacing) * math.sqrt(1 + tot * tot))
+                if any(ys[j + 1] - ys[j] < (ws[j] + ws[j + 1]) / 2 - 0.02 for j in range(len(here) - 1)):
+                    bad.append((t_k, here, ys, ws))
+            return bad
+
+        ok = False
+        for _round in range(8):                      # where ramps crowd, pack that height again (the bends spread out)
+            col_bends = envelopes(need)
+            if col_bends is None:
+                break
+            bad = crowded(col_bends)
+            if not bad:
+                ok = True
+                break
+            for t_k, here, ys, ws in bad:
+                t = float(ts[t_k])
+                wa = np.array(ws) * 1.03                 # with the slopes there (a little to spare)
+                y = _spread(np.array(ys), (wa[:-1] + wa[1:]) / 2 + 0.03)
+                for i, yi in zip(here, y):
+                    d = float(yi - float(arr.centre_u(column, i, t)[0]))
+                    if abs(d) > 1e-6:
+                        old = need.setdefault(i, {}).get(t, 0.0)
+                        need[i][t] = d if abs(d) > abs(old) else old
+        if not ok:
+            notes.append(f"{column.capitalize()} column: bending round the bubbles / cracks would turn the fingers by more than "
+                         f"{max_bend_deg:g}° (fingers.max_bend_deg) or bend them over the twisted region: they stop before them.")
+            continue
+        for i, prof in list(col_bends.items()):
+            nz = np.nonzero(np.abs(prof) > 1e-6)[0]
+            if not len(nz):
+                del col_bends[i]
+                continue
+            lo, hi = max(nz[0] - 1, 0), min(nz[-1] + 1, len(ts) - 1)
+            pts = [(float(ts[k]), float(prof[k])) for k in range(lo, hi + 1)]
+            keep = [pts[0]] + [q for a, q, b in zip(pts, pts[1:], pts[2:])          # drop points on a straight ramp
+                               if abs((q[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (q[0] - a[0])) > 1e-5] + [pts[-1]]
+            col_bends[i] = keep
+            bends[f"{column}:{i}"] = [[round(a, 4), round(b, 4)] for a, b in keep]
+        if col_bends:
+            moved = sorted(col_bends)
+            notes.append(f"{column.capitalize()} column: {len(moved)} finger(s) bend round the bubbles / cracks (at most "
+                         f"{max(abs(b) for i in moved for _t, b in col_bends[i]):.2f} µm aside, ≤ {max_bend_deg:g}°): "
+                         + ", ".join(f"{'T' if column == 'top' else 'B'}{i + 1}" for i in moved) + ".")
+    return bends, notes
+
+
 # ====================================================================== other shapes
 #: Contact-gate layouts tried in order (``fit_contact_gate``): which finger of each column is left
 #: ungated as source / drain (the outer one at opposite ends, as in the lab's Stack 1 drawing) and the
@@ -458,8 +762,8 @@ TOOTH_FILLET_UM = 0.5
 
 def _local_fingers(arr: FingerArray) -> dict[tuple[str, int], kdb.Region]:
     """Every finger's shape in the array's local frame (cached per array geometry)."""
-    params = tuple(sorted(((k, tuple(sorted(v.items())) if isinstance(v, dict) else v) for k, v in arr.params.to_json().items()),
-                          key=lambda kv: kv[0]))
+    import json as _json
+    params = _json.dumps(arr.params.to_json(), sort_keys=True, default=str)
     key = (tuple(arr.center), arr.angle_deg, arr.n, params)
     got = _LOCAL_CACHE.get(key)
     if got is None:
@@ -1177,8 +1481,7 @@ def electrodes(arr: FingerArray | None, terminals: list[dict], pad_tips: list[tu
 def finger_path(arr: FingerArray, f: Finger, dist_from_tip: float) -> list[tuple[float, float]]:
     """The centre line of a finger from ``dist_from_tip`` (from the tip, along the finger) to its far end."""
     path = [arr.point_at(f, dist_from_tip)]
-    if dist_from_tip < arr.params.straight_at(f.column, f.index):
-        path.append(f.centreline[1])
+    path += [q for q, t in zip(f.centreline[1:-1], arr.dist_of(f)[1:-1]) if t > dist_from_tip + 1e-6]
     path.append(f.far_end)
     return path
 

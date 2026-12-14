@@ -1,5 +1,6 @@
 """Stage 2 › Draw contact gate… (and Draw fingers… / electrodes / gate contacts): a step's pattern
-drawn or adjusted by hand in its own window, over an aligned image of the step.
+drawn or adjusted by hand in its own window, over an aligned image of the step when there is one, and always over the
+bond-pad pattern (no image is needed: user, 2026-12-09 — the metal bottom gate is drawn on the bare chip).
 
 The window shows the image in chip µm, the flakes of the step faintly, the patterns of the other
 steps (the fingers under a contact gate) for reference, and this step's shapes, editable: the
@@ -12,13 +13,17 @@ is now (``ebl_flow.rule_report``)."""
 from __future__ import annotations
 
 from .. import ebl_flow as ef
+from ..geometry import poly_area as _area
 from ..scene3d import layer_color
 from .canvas import Canvas
 from .style import ComboBox, Dialog, QtCore, QtWidgets, button, label, tool_strip_button
 from .widgets import coord_label, modernize
 
 Qt = QtCore.Qt
-DRAW_NAMES = {"hall_bars": "Draw fingers…", "contact_gate": "Draw contact gate…", "electrodes": "Draw electrodes…"}
+DRAW_NAMES = {"hall_bars": "Draw fingers…", "contact_gate": "Draw contact gate…", "electrodes": "Draw electrodes…",
+              "metal_bottom_gate": "Draw bottom gate…", "stack_etch": "Draw Hall-bar etch…", "metal_top_gate": "Draw top gate…",
+              "board_etch": "Draw board etch…",
+              "contacts": "Draw contacts…", "split_gate": "Draw split gates…"}
 
 
 class ShapeDialog(Dialog):
@@ -28,7 +33,7 @@ class ShapeDialog(Dialog):
         self.setModal(False)
         self.resize(1100, 820)
         self.canvas = c = Canvas()
-        c.empty_text = "Load and align an image of this step first"
+        c.empty_text = "Choose a bond-pad preset (Stage 2 › Bond Pads), then draw here"
         c.fit_on_resize = True
         c.drag_outlines = True
         c.scale_handles = True                       # PowerPoint-style stretch / scale handles on the selected outline
@@ -119,6 +124,8 @@ class ShapeDialog(Dialog):
         self.image_combo.clear()
         for o in aligned:
             self.image_combo.addItem(o, o)
+        if not aligned:
+            self.image_combo.addItem("none", None)
         self.obj = st.show_image if st.show_image in aligned else (aligned[-1] if aligned else None)
         if self.obj:
             self.image_combo.setCurrentIndex(self.image_combo.findData(self.obj))
@@ -135,6 +142,12 @@ class ShapeDialog(Dialog):
         img = self.panel._image(self.obj, self.key) if self.obj else None
         if img is not None:
             c.set_image(f"step:{self.obj}", img, self.panel._placement(self.obj, img, self.key), 1.0, 0)
+        bp = self.panel.bondpads()
+        if bp is not None:                               # the chip's own pattern: enough to draw on (no image needed)
+            for role, col, alpha in (("landing", "#c3c6ca", 0.0), ("pads", "#b0b4ba", 0.35), ("markers", "#c9a227", 0.5)):
+                polys = bp.layer_polys(role, near=(role == "markers")) if role != "landing" else \
+                    [p for p in bp.layer_polys("landing") if abs(_area(p)) < 1e6]
+                c.add_overlay_polys(polys, col, alpha, z=5)
         for layer in spec.layers:
             polys = st.outlines.get(layer.uid) or []
             if polys:
@@ -155,7 +168,8 @@ class ShapeDialog(Dialog):
         if active in c.polys:
             c.set_active_polygon(active)
         n = len(st.shapes.get(self.purpose, []))
-        self.hint.setText(f"{n} shape(s). Draw a new one with the polygon tool; drag a line to move a shape, its points to reshape it, "
+        where = "" if img is not None else "On the bond-pad pattern (no image of this step: none is needed). "
+        self.hint.setText(where + f"{n} shape(s). Draw a new one with the polygon tool; drag a line to move a shape, its points to reshape it, "
                           "the round handle to turn it; Delete shape removes the selected one.")
         if fit:
             pts = [q for poly in st.shapes.get(self.purpose, []) for q in poly] or [q for poly in st.twisted for q in poly]
@@ -163,6 +177,12 @@ class ShapeDialog(Dialog):
                 xs, ys = [q[0] for q in pts], [q[1] for q in pts]
                 m = max(max(xs) - min(xs), max(ys) - min(ys)) * 0.25 + 5
                 rect = QtCore.QRectF(min(xs) - m, min(ys) - m, max(xs) - min(xs) + 2 * m, max(ys) - min(ys) + 2 * m)
+                c.fit_rect(rect)
+                c._zoomed = True
+                QtCore.QTimer.singleShot(0, lambda r=rect: c.fit_rect(r))
+            elif img is None and bp is not None:          # nothing yet: the device site (the bottom gate is ~170 µm long)
+                sx, sy = bp.site
+                rect = QtCore.QRectF(sx - 200, sy - 150, 400, 300)
                 c.fit_rect(rect)
                 c._zoomed = True
                 QtCore.QTimer.singleShot(0, lambda r=rect: c.fit_rect(r))

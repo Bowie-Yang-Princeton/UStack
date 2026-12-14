@@ -351,6 +351,7 @@ def test_error_circles_pop_up_accept_and_change_rule(cfg, monkeypatch):
     p.issue_popup(markers[0].key, markers[0].pos().x(), markers[0].pos().y())
     pop = p._issue_popup
     assert "ebl.contact_width_min_um" in pop._rule_text()
+    assert pop.links.keys[0] == "rule:ebl.contact_width_min_um"     # its link opens the Rules window there (2026-11-22)
     pop._accept()
     assert not [i for i in st.issues if i["severity"] == "error"] and st.accepted
     assert not [i for i in w.ebl_canvas.scene().items() if isinstance(i, IssueMarker)]

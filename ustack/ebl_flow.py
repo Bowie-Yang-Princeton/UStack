@@ -31,22 +31,15 @@ from pathlib import Path
 import klayout.db as kdb
 import numpy as np
 
+from . import ebl_steps
 from . import fingers as fg
+from . import gr_hallbar as gh
 from . import geometry as geo
 from .bondpads import BondPads
 from .config import LabConfig, MissingItem, MissingValues
 from .model import DeviceSpec
 
 Poly = list[tuple[float, float]]
-
-
-@dataclass(frozen=True)
-class StepKind:
-    key: str
-    name: str
-    purposes: tuple[str, ...]
-    layer_function: str | None      # the spec layer this step makes (its position in the stack = when it is done)
-    blurb: str
 
 
 #: The electrodes, all evaporated together at the end (user, 2026-11-19: for TMD-like samples the top and bottom gates
@@ -65,15 +58,10 @@ GDS_PURPOSE = {p: "electrodes" for p in ELECTRODE_PURPOSES}
 #: Steps removed on 2026-11-19 (merged into the electrodes); a saved flow's images / outlines of them carry over.
 OLD_GATE_STEPS = ("top_gate", "bottom_gate")
 
-STEPS: dict[str, StepKind] = {s.key: s for s in (
-    StepKind("hall_bars", "Hall bars (finger array)", ("prepattern_contacts",), "hall_bar_contacts",
-             "Two facing columns of fingers on the twisted region; the number of pairs is what fits."),
-    StepKind("contact_gate", "Contact gate", ("contact_gates",), "contact_gate",
-             "A comb over the fingers: one tooth per finger from its tip, joined by a bus bar."),
-    StepKind("electrodes", "Electrodes to the bond pads", ELECTRODE_PURPOSES, "leads",
-             "Every electrode in one evaporation at the end, on one GDS layer: from the Hall-bar fingers, the contact gate, the "
-             "top gate and the bottom gate to the bond-pad leads (each group generated on its own)."),
-)}
+#: Every kind of EBL step (``ustack.ebl_steps``); a device shows only its own (``Flow.order`` = ``ebl_steps.steps_of``).
+STEPS = ebl_steps.STEPS
+StepKind = ebl_steps.StepKind
+assert ELECTRODE_PURPOSES == ebl_steps.ELECTRODE_PURPOSES
 
 #: GDS layers the lab's tWSe2 batch 1 drawings use (user, 2026-11-16; made the suggested output layers by the user,
 #: 2026-11-18) — offered as suggestions only, the user confirms them in the dialog.
@@ -81,7 +69,10 @@ LAYER_SUGGEST = {"prepattern_contacts": (5, 0), "contact_gates": (6, 0), "electr
                  "tg_contacts": (7, 0)}
 PURPOSE_NAMES = {"prepattern_contacts": "Fingers (pre-patterned contacts)", "contact_gates": "Contact gate",
                  "electrodes": "Electrodes", "bg_contacts": "Back-gate contacts", "tg_contacts": "Top-gate contact",
-                 "top_gate": "Metal top gate", **{v[1]: v[0] for v in ELECTRODE_GROUPS.values()}}
+                 "top_gate": "Metal top gate", "bottom_gate": "Metal bottom gate", "hallbar_etch": "Hall-bar etch",
+                 "board_etch": "Board etch",
+                 "contacts": "Hall-bar contacts", "split_gates": "Split gates",
+                 **{v[1]: v[0] for v in ELECTRODE_GROUPS.values()}}
 
 
 class BlockedByElectrodes(ValueError):
@@ -142,9 +133,16 @@ class FlowStep:
     plan: dict[str, dict] = field(default_factory=dict)          # uid → {"cx", "cy", "angle"}: a device layer planned from its traced border
     comb: dict | None = None                                      # contact gate: {"skip", "dirs", "extension"} (fingers.fit_contact_gate)
     group_notes: dict[str, list[str]] = field(default_factory=dict)  # electrodes: group → its notes (each group generated alone)
+    leads: dict | None = None             # electrodes: the bond-pad lead check (check_leads) — shorts, leads not to use
+    use_fingers: list[str] | None = None  # electrodes: the Hall-bar fingers to connect ("T1", "B3", …); None = all
+    gr: dict | None = None                # graphene metal-gate workflow: {"layout": GrLayout json} (the Hall-bar plan) or,
+                                          # at the metal bottom gate, {"contact_end", "contact_dir"} (ustack/gr_hallbar.py)
+    lut: dict | None = None               # graphene: the LUT image {"path", "objective" (50x / 100x), "transform" (Similarity
+                                          # json, px → chip µm) | None, "how", "stack" (chip µm: every flake in it)} (ustack/lut.py)
 
     FIELDS = ("images", "transforms", "align_notes", "outlines", "located", "twisted", "twisted_how", "overrides", "fixed_angle",
-              "max_pairs", "shapes", "array", "routes", "notes", "issues", "show_image", "exported", "plan", "comb", "group_notes", "debris", "accepted", "debris_looked", "found_patterns")
+              "max_pairs", "shapes", "array", "routes", "notes", "issues", "show_image", "exported", "plan", "comb", "group_notes", "debris",
+              "accepted", "debris_looked", "found_patterns", "leads", "use_fingers", "gr", "lut")
 
     def to_json(self) -> dict:
         return {"key": self.key, **{k: copy.deepcopy(getattr(self, k)) for k in self.FIELDS}}
@@ -175,9 +173,10 @@ class Flow:
     bondpads: str | None = None
     steps: dict[str, FlowStep] = field(default_factory=dict)
     selected: list[str] = field(default_factory=list)       # the steps shown (expanded) in the Stage 2 tab
-    order: list[str] = field(default_factory=lambda: list(STEPS))   # process order (the user can reorder)
+    order: list[str] = field(default_factory=lambda: list(ebl_steps.FINGER_STEPS))   # the device's steps, process order
     canvas_image: list | None = None                          # [step key, objective]: the image on the EBL canvas
     ui: dict = field(default_factory=dict)                    # as saved: {"current", "collapsed", "hidden", "view", "tab"}
+    bondpads_file: str | None = None      # the device's own bond pads (a description file in its folder), else a preset
 
     def step(self, key: str) -> FlowStep:
         if key not in self.steps:
@@ -201,15 +200,14 @@ class Flow:
         return True
 
     def to_json(self) -> dict:
-        return {"bondpads": self.bondpads, "steps": {k: s.to_json() for k, s in self.steps.items()}, "selected": list(self.selected),
+        return {"bondpads": self.bondpads, "bondpads_file": self.bondpads_file, "steps": {k: s.to_json() for k, s in self.steps.items()}, "selected": list(self.selected),
                 "order": list(self.order), "canvas_image": list(self.canvas_image) if self.canvas_image else None,
                 "ui": copy.deepcopy(self.ui)}
 
     @classmethod
     def from_json(cls, d: dict | None) -> "Flow":
         d = d or {}
-        order = [k for k in d.get("order", []) if k in STEPS]
-        order += [k for k in STEPS if k not in order]
+        order = [k for k in d.get("order", []) if k in STEPS] if "order" in d else list(ebl_steps.FINGER_STEPS)
         ci = d.get("canvas_image")
         raw = d.get("steps", {})
         steps = {k: FlowStep.from_json(v) for k, v in raw.items() if k in STEPS}
@@ -232,16 +230,35 @@ class Flow:
             el.shapes.setdefault("el_fingers", []).extend(el.shapes.pop("electrodes"))
         if ci and ci[0] not in STEPS:
             ci = None
-        return cls(d.get("bondpads"), steps, selected, order, list(ci) if ci else None, dict(d.get("ui") or {}))
+        f = cls(d.get("bondpads"), steps, selected, order, list(ci) if ci else None, dict(d.get("ui") or {}))
+        f.bondpads_file = d.get("bondpads_file")
+        return f
 
     @classmethod
     def of(cls, spec: DeviceSpec) -> "Flow":
-        flow = cls.from_json(spec.stage2.get("flow"))
+        saved = spec.stage2.get("flow")
+        flow = cls.from_json(saved)
+        steps = ebl_steps.steps_of(spec)
+        if spec.ebl_steps is None and saved and saved.get("order"):
+            # saved before the device kept its own steps (2026-11-23): its order kept for the steps it needs
+            mine = [k for k in flow.order if k in steps]
+            steps = mine + [k for k in steps if k not in mine]
+        flow.order = steps
+        flow.selected = [k for k in flow.selected if k in steps]
         settle_plans(spec, flow)
         return flow
 
+    def set_steps(self, spec: DeviceSpec, steps: list[str]) -> None:
+        """The device's EBL steps (process order); a step dropped keeps its data (it comes back with it)."""
+        self.order = [k for k in steps if k in STEPS]
+        self.selected = [k for k in self.selected if k in self.order]
+        if self.canvas_image and self.canvas_image[0] not in self.order:
+            self.canvas_image = None
+        self.store(spec)
+
     def store(self, spec: DeviceSpec) -> None:
         spec.stage2["flow"] = self.to_json()
+        spec.ebl_steps = list(self.order)
 
 
 # ====================================================================== stack helpers
@@ -254,7 +271,9 @@ def present_layers(spec: DeviceSpec, key: str) -> list[str]:
     """Flakes on the chip when step ``key`` is written: every layer below the step's own layer."""
     own = step_layer(spec, key)
     if own is None:
-        return [l.uid for l in spec.layers[1:]]
+        # a step with no layer of its own (the etch): every layer but the metal of the steps after it
+        later = ebl_steps.later_functions(spec, key)
+        return [l.uid for l in spec.layers[1:] if not (l.function in later and ebl_steps._metal_part(l))]
     idx = spec.layers.index(own)
     return [l.uid for l in spec.layers[1:idx]]
 
@@ -398,6 +417,8 @@ def twisted_region(spec: DeviceSpec, outlines: dict[str, list[Poly]]) -> list[Po
 #: (:func:`refresh_twisted`); drawn / edited / cleared by the user, it stays as it is.
 TWISTED_AUTO = "overlap of the device-layer outlines"
 TWISTED_MANUAL = ("drawn", "edited", "cleared")
+#: A twisted region taken from the step's LUT image (found by a click or drawn on it; user, 2026-12-09): kept as it is.
+LUT_HOW = "LUT image"
 
 
 IDENTIFIED_LATER = "identified"
@@ -444,7 +465,7 @@ def refresh_twisted(spec: DeviceSpec, st: "FlowStep") -> bool:
     """The twisted region = the overlap of the device layers' outlines at this step (both WSe2
     halves), kept up to date whenever they change (located, planned, moved, reshaped) — unless the
     user drew, edited or cleared it. Needs an outline of every device layer. Returns whether it changed."""
-    if st.twisted_how in TWISTED_MANUAL:
+    if st.twisted_how in TWISTED_MANUAL or st.twisted_how.startswith(LUT_HOW):
         return False
     uids = device_layer_uids(spec)
     if not uids or any(not st.outlines.get(u) for u in uids):
@@ -924,6 +945,15 @@ def generate(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads
     """Draw step ``key``'s pattern into its :class:`FlowStep` (shapes, notes, issues). Raises
     ValueError with a message when it cannot (nothing is changed to make it fit). For the electrodes,
     ``group`` (an :data:`ELECTRODE_GROUPS` key) draws that group only, keeping the others; None draws all."""
+    if not ebl_steps.generated(key, flow.order):
+        if key in ebl_steps.GR_STEPS:
+            raise ValueError(f"'{STEPS[key].name}' is generated in the graphene workflow with a metal top gate written before the "
+                             "Hall-bar etch (the lab's MATTG process); this device's steps are different: draw its pattern by hand "
+                             "with the Draw button, then Check and Export GDS.")
+        raise ValueError(f"'{STEPS[key].name}' has no generator yet (it comes once the lab's designs for it are learned): "
+                         "draw its pattern by hand with the Draw button, then Check and Export GDS.")
+    if key == "metal_bottom_gate" or (key in ebl_steps.GR_STEPS and ebl_steps.gr_workflow(flow.order)):
+        return _generate_gr(spec, flow, key, config, bondpads, group, run_check)
     st = flow.step(key)
     if key != "electrodes":
         st.notes, st.routes = [], []
@@ -976,7 +1006,20 @@ def generate(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads
             # each finger as long as it can be on its own (user, 2026-11-20: they need not be the same length)
             lengths, length_notes = fg.fit_finger_lengths(arr, bbn_polys, p.bbn_margin)
             per = dict(lengths["fingers"])
-            if avoid is not None:                      # each finger ends before a bubble / crack if that still leaves room
+            if avoid is not None:
+                # first bend the fingers round the bubbles / cracks (user, 2026-11-24: route round them, the neighbours
+                # moving aside too, at a gentle angle); what still lies across one stops before it
+                arr.params.lengths = dict(per)
+                bend_notes = []
+                max_bend = config.preset("fingers.max_bend_deg")
+                if max_bend:
+                    spacing = config.value("ebl.electrode_spacing_target_um") or config.value("ebl.contact_spacing_min_um") \
+                        or (p.pitch - p.width)
+                    bends, bend_notes = fg.fit_bends(arr, avoid, float(spacing), float(max_bend),
+                                                     _straight_to(arr, region, p))
+                    arr.params.bends = bends or None
+                avoid_notes += bend_notes
+                # each finger ends before a bubble / crack if that still leaves room
                 clean, _n = fg.fit_finger_lengths(arr, bbn_polys, p.bbn_margin, avoid=avoid)
                 shortened, kept = [], []
                 for k, L in per.items():
@@ -1170,6 +1213,256 @@ def generate(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads
     return st
 
 
+# ====================================================================== graphene, metal gates, 1D Hall bar (user, 2026-12-07)
+#: Etch masks: no metal, so no electrode width / spacing rules and no obstacle to the electrodes.
+ETCH_PURPOSES = ("board_etch", "hallbar_etch")
+
+
+def gr_mode(flow: Flow) -> bool:
+    """The graphene metal-gate workflow (``ebl_steps.gr_workflow``): board etch, metal top gate, Hall-bar etch, contacts."""
+    return ebl_steps.gr_workflow(flow.order)
+
+
+def gr_plan_owner(flow: Flow, key: str | None = None) -> str | None:
+    """The step holding the Hall-bar plan step ``key`` uses: the earliest (process order, up to ``key``) that has one."""
+    order = flow.order
+    upto = order[:order.index(key) + 1] if key in order else order
+    for k in upto:
+        s_ = flow.steps.get(k)
+        if s_ is not None and s_.gr and s_.gr.get("layout"):
+            return k
+    return None
+
+
+def gr_layout(flow: Flow, key: str | None = None) -> gh.GrLayout | None:
+    """The Hall-bar plan (arms, top gate, lead) as step ``key`` sees it, or None."""
+    k = gr_plan_owner(flow, key)
+    return gh.GrLayout.from_json(flow.steps[k].gr["layout"]) if k else None
+
+
+def bottom_gate_polys(spec: DeviceSpec, flow: Flow, key: str, st: FlowStep) -> list[Poly]:
+    """The bottom gate at step ``key``: the metal gate's pattern (as written, if found), else the graphite gate's outline."""
+    bgs = flow.steps.get("metal_bottom_gate")
+    if "metal_bottom_gate" in flow.order and bgs is not None and bgs.shapes.get("bottom_gate"):
+        return pattern_shapes(flow, key, "metal_bottom_gate").get("bottom_gate", bgs.shapes["bottom_gate"])
+    bg = next((l for l in spec.layers if l.function == "bottom_gate"), None)
+    return list(st.outlines.get(bg.uid) or []) if bg is not None else []
+
+
+def graphene_polys(spec: DeviceSpec, st: FlowStep) -> list[Poly]:
+    """Every device-layer outline at the step (the graphene the top-gate lead must leave before it steps off the stack)."""
+    return [q for l in spec.layers if l.function == "device_layer" for q in (st.outlines.get(l.uid) or [])]
+
+
+def flakes_on_chip(spec: DeviceSpec, st: FlowStep, key: str, config: LabConfig) -> tuple[list[Poly], list[str]]:
+    """Outlines of the flakes on the chip at step ``key`` (not the metal): (polygons, labels not located)."""
+    present = set(present_layers(spec, key))
+    polys, missing = [], []
+    for l in spec.layers[1:]:
+        if l.uid not in present or ebl_steps.is_metal(l, config):
+            continue
+        out = st.outlines.get(l.uid)
+        how = (st.located.get(l.uid) or {}).get("how")
+        if out and how not in NOT_ON_CHIP_HOW:
+            polys += [list(map(tuple, q)) for q in out]
+        else:
+            missing.append(l.label)
+    return polys, missing
+
+
+def _gr_max_probes(spec: DeviceSpec, st: FlowStep, bondpads: BondPads | None) -> tuple[int | None, str]:
+    """Probe arms at most: the step's own limit (Pairs at most), else what the bond-pad leads can take (two electrodes per
+    probe arm, one each for source, drain and every gate)."""
+    if st.max_pairs:
+        return int(st.max_pairs), f"at most {st.max_pairs} (your limit)"
+    if bondpads is None:
+        return None, ""
+    leads = len(bondpads.pad_ends())
+    gates = sum(1 for l in spec.layers if l.function in ("top_gate", "bottom_gate"))
+    n = (leads - 2 - gates) // 2
+    return (n, f"at most {n}: the {leads} bond-pad leads take 2 per probe arm + source, drain and {gates} gate(s)") if n > 0 else (None, "")
+
+
+def gr_fit(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads: BondPads | None) -> gh.GrLayout:
+    """Fit the Hall-bar plan at step ``key`` and keep it there (``FlowStep.gr["layout"]``)."""
+    st = flow.step(key)
+    gp = gh.GrParams.from_config(config, ("twisted_margin", "tg_exit_clearance"))
+    twisted = st.twisted or twisted_region(spec, st.outlines)
+    if not twisted:
+        raise ValueError("No twisted region at this step: load the LUT image (50x or 100x) in this step's card and find or draw "
+                         "the twisted region on it (Twisted region on the LUT image…), or locate the graphene layers (their "
+                         "overlap is the twisted region), or draw it on the canvas.")
+    if not st.twisted:
+        st.twisted, st.twisted_how = twisted, TWISTED_AUTO
+    bgp = bottom_gate_polys(spec, flow, key, st)
+    if not bgp:
+        raise ValueError("No bottom gate at this step: generate the Metal bottom gate step first (or locate the graphite bottom "
+                         "gate). The Hall bar runs along it.")
+    reg = defect_region(flow, key, config)
+    avoid = geo.to_polys(reg) if reg is not None else None
+    cap, why = _gr_max_probes(spec, st, bondpads)
+    lay = gh.fit_hall_bar(twisted, bgp, gp, avoid, cap)
+    if why and cap is not None and len(lay.probes) == cap:
+        lay.notes.append(f"Probe arms {why}.")
+    gr_polys = graphene_polys(spec, st)
+    gh.plan_top_gate(lay, gr_polys + [list(map(tuple, q)) for q in twisted], gp, bgp)
+    if not gr_polys:
+        lay.notes.append("No graphene layer located at this step: the top-gate lead runs out of the twisted region only — locate "
+                         "the graphene layers so it also leaves every graphene flake before the stack ends.")
+    st.gr = {"layout": lay.to_json()}
+    return lay
+
+
+def _generate_gr(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads: BondPads | None, group: str | None,
+                 run_check: bool) -> FlowStep:
+    st = flow.step(key)
+    st.notes, st.routes = [], ([] if key not in ("contacts", "electrodes") else st.routes)
+    if key == "metal_bottom_gate":
+        data = gh.builtin_bottom_gate()
+        sx, sy = bondpads.site if bondpads is not None else (0.0, 0.0)
+        st.shapes = {"bottom_gate": [[(x + sx, y + sy) for x, y in q] for q in data["polygons"]]}
+        ce = data["contact_end"]
+        st.gr = {"contact_end": [ce[0] + sx, ce[1] + sy], "contact_dir": list(data["contact_dir"])}
+        st.notes = [f"{data['name']}: {data['source']}, placed on the bond-pad site ({sx:g}, {sy:g}) µm"
+                    + ("" if bondpads is not None else " (no bond-pad preset chosen: at the chip origin)") + ". Its electrode lands on "
+                    "the wide end (Hall-bar contacts step)."]
+    elif key in ("contacts", "electrodes"):
+        _gr_contacts(spec, flow, key, config, bondpads, group)
+    else:
+        owner = gr_plan_owner(flow, key)
+        if owner is None or owner == key:
+            lay = gr_fit(spec, flow, key, config, bondpads)
+            plan_note = []
+        else:
+            lay = gr_layout(flow, key)
+            plan_note = [f"The Hall-bar plan of the {STEPS[owner].name} step (Generate there to fit it again)."]
+        gp = gh.GrParams.from_config(config, ("etch_overhang",) if key == "board_etch" else ())
+        fr = lay.frame
+        if key == "board_etch":
+            flakes, missing = flakes_on_chip(spec, st, key, config)
+            strays = [[tuple(q) for q in d["polygon"]] for d in debris_at(flow, key)
+                      if d.get("kind") == "flake" and len(d.get("polygon") or []) >= 3]
+            from_lut = [[tuple(q) for q in p] for p in ((st.lut or {}).get("stack") or [])]
+            if from_lut:                                  # the stack as the LUT image shows it (no flake need be located)
+                flakes = flakes + from_lut
+            reg = gh.board_etch(lay, flakes, strays, gp)
+            st.shapes = {"board_etch": geo.to_polys(reg)}
+            st.notes = [f"Board etch: every flake on the chip at this step{' and ' + str(len(strays)) + ' stray flake(s)' if strays else ''}, "
+                        f"{gp.etch_overhang:g} µm past its edge (ebl.etch_mask_overhang_um), but the kept window: the Hall-bar square "
+                        f"({gp.square_beyond_kept:g} µm inside it) and a {gp.kept_around_lead:g} µm strip round the top-gate lead."]
+            if from_lut:
+                st.notes.append(f"The stack's outline from the {st.lut.get('objective', '')} LUT image is etched too (every flake "
+                                "in it, located or not; outside that image's field only the located flakes).")
+            elif missing:
+                st.notes.append(f"Not located at this step, so not etched by design: {', '.join(missing)} — locate them "
+                                "(or load the LUT image: the stack's outline is taken from it).")
+        elif key == "metal_top_gate":
+            st.shapes = {"top_gate": fr.polys_chip(gh.top_gate_region(lay, gp))}
+            a, b = lay.tg_band
+            st.notes = [f"Metal top gate: {b - a:.2f} µm wide along the channel, {lay.tg_u[1] - lay.tg_u[0]:.1f} µm long, and its lead."]
+        elif key == "stack_etch":
+            st.shapes = {"hallbar_etch": fr.polys_chip(gh.hallbar_etch(lay, gp))}
+            st.notes = [f"Hall-bar etch: the square round the arms and the top gate ({gp.square_margin:g} µm "
+                        f"past them) but the {len(lay.strips)} arms; the top gate protects the channel under it."]
+        st.notes = st.notes + plan_note + list(lay.notes)
+    st.exported = None
+    if run_check:
+        check(spec, flow, key, config)
+    return st
+
+
+def gr_plan_shapes(flow: Flow, key: str, config: LabConfig) -> dict[str, list[Poly]]:
+    """The Hall-bar plan step ``key`` uses, for the canvas (chip µm): arms, top gate, kept window."""
+    lay = gr_layout(flow, key)
+    if lay is None:
+        return {}
+    try:
+        gp = gh.GrParams.from_config(config)
+    except MissingValues:
+        return {}
+    fr = lay.frame
+    return {"arms": fr.polys_chip(gh.arms_region(lay, gp)), "top gate": fr.polys_chip(gh.top_gate_region(lay, gp)),
+            "kept window": fr.polys_chip(gh.kept_region(lay, gp))}
+
+
+def _gr_contacts(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads: BondPads | None, group: str | None) -> None:
+    """The Hall-bar contacts (1D edge contacts on the arm ends) and the gate electrodes, routed to the bond-pad leads."""
+    st = flow.step(key)
+    if bondpads is None:
+        raise ValueError("Choose the bond-pad preset first (the electrodes end on its leads).")
+    if gr_layout(flow, key) is None:
+        raise ValueError("No Hall-bar plan yet: generate the Board etch (or Metal top gate / Hall-bar etch) step first — the arms "
+                         "the contacts land on are fitted there.")
+    present = electrode_groups(spec)
+    if group is not None and group not in present:
+        raise ValueError(f"The stack has no layer for the {ELECTRODE_GROUPS[group][0].lower()}.")
+    landing = config.preset("electrodes.pad_landing_um")
+    if landing is None:
+        raise MissingValues([MissingItem("preset:electrodes.pad_landing_um", "Landing square on the bond-pad lead", "µm",
+                                         hint="Each electrode ends in a square this wide, centred on the end of its bond-pad lead.")])
+    if debris_at(flow, key) and config.value("ebl.defect_clearance_um") is None:
+        config.require("ebl.defect_clearance_um")
+    contacts_step = key == "contacts"
+    if contacts_step:                                  # one GDS purpose ("contacts"): the groups are drawn together
+        st.shapes, st.routes, st.group_notes = {}, [], {}
+        groups = list(present)
+    else:
+        if group is None:
+            st.shapes, st.routes, st.group_notes = {}, [], {}
+        groups = [group] if group else list(present)
+    st.group_notes.pop("_router", None)
+    for g in groups:
+        st.group_notes.pop(g, None)
+    p = params_for(st, config)
+    gp = gh.GrParams.from_config(config)
+    p.electrode_width = gp.electrode_width            # the lab's graphene electrodes (narrower than the finger array's)
+    _route_electrodes(spec, flow, st, groups, None, p, config, bondpads, float(landing))
+    st.notes = ([f"Contacts on the arm ends ({gp.contact_width:g} µm wide over the last ebl.contact_overlap_um = {gp.contact_overlap:g} µm "
+                 f"of each serrated end) and the gate electrodes, routed to the bond-pad leads without crossing each other, the arms, "
+                 f"the gates or the kept stack under the top-gate lead; each ends in a {float(landing):g} µm square on its lead."]
+                + st.group_notes.get("_router", []) + [n for g in ELECTRODE_GROUPS for n in st.group_notes.get(g, [])])
+    if contacts_step:
+        merged = [q for g in present for q in st.shapes.pop(ELECTRODE_GROUPS[g][1], [])]
+        st.shapes = {"contacts": merged}
+    if not any(st.shapes.values()):
+        raise ValueError("\n".join(n for g in present for n in st.group_notes.get(g, [])) or "No electrode could be routed.")
+
+
+def _gr_terminals(spec: DeviceSpec, flow: Flow, st: FlowStep, g: str, config: LabConfig) -> tuple[list[dict], list[str]] | None:
+    """The graphene workflow's terminals of group ``g`` (None: not this workflow's, use the finger / gate-flake ones)."""
+    if not gr_mode(flow):
+        return None
+    lay = gr_layout(flow, st.key)
+    if lay is None:
+        return None
+    gp = gh.GrParams.from_config(config)
+    title = ELECTRODE_GROUPS[g][0]
+    if g == "fingers":
+        out = [{"name": t["name"], "group": g, "fixed": [tuple(q) for q in t["fixed"]], "start": tuple(t["start"]),
+                "extra": [t["box"]], "direction": tuple(t["direction"])} for t in gh.terminals(lay, gp)
+               if st.use_fingers is None or t["name"] in st.use_fingers]
+        return out, [f"{title}: {len(out)} — 1D contacts on the serrated arm ends (source, drain, two per probe arm)."]
+    if g == "top_gate" and "metal_top_gate" in flow.order:
+        t = gh.tg_terminal(lay, gp)
+        if t is None:
+            raise ValueError("The top-gate plan has no lead.")
+        tg = flow.steps.get("metal_top_gate")
+        note = [f"{title}: on the end of the top-gate lead, {gp.tg_contact_overlap:g} µm along it (gr.tg_contact_overlap_um)."]
+        if tg is None or not tg.shapes.get("top_gate"):
+            note.append("The metal top gate is not generated (or drawn) yet: its electrode lands where the plan puts the lead's end.")
+        return [{"name": "TG", "group": g, "fixed": [tuple(t["fixed"][0]), tuple(t["fixed"][1])], "start": tuple(t["start"]),
+                 "extra": [], "direction": tuple(t["direction"])}], note
+    if g == "bottom_gate" and "metal_bottom_gate" in flow.order:
+        bgs = flow.steps.get("metal_bottom_gate")
+        if bgs is None or not (bgs.gr or {}).get("contact_end"):
+            raise ValueError("Generate the Metal bottom gate step first (its electrode lands on the gate's wide end).")
+        (ex, ey), (dx, dy) = bgs.gr["contact_end"], bgs.gr["contact_dir"]
+        inner = (ex - dx * gp.bg_contact_overlap, ey - dy * gp.bg_contact_overlap)
+        return [{"name": "BG", "group": g, "fixed": [inner, (ex, ey)], "start": (ex, ey), "extra": [], "direction": (dx, dy)}], \
+            [f"{title}: on the bottom gate's wide end, {gp.bg_contact_overlap:g} µm along it (gr.bg_contact_overlap_um)."]
+    return None
+
+
 def gate_surroundings(spec: DeviceSpec, flow: Flow, st: FlowStep, g: str, config: LabConfig):
     """For a gate electrode: (gate layer, its outline region, the part of it no insulating flake above covers,
     the conductors it must keep away from, the covering flakes not located). The stack decides: a flake above
@@ -1270,6 +1563,17 @@ def finger_keepout(flakes, config: LabConfig, clearance: float) -> "kdb.Region":
     return keep.merged()
 
 
+def _straight_to(arr: fg.FingerArray, twisted: list[Poly], p: fg.FingerParams) -> dict[str, float]:
+    """How far from the tips each column must stay straight (bends round bubbles start beyond): past the twisted region
+    and the contact-gate teeth and bus, + 1 µm."""
+    out = {}
+    pts = [q for poly in twisted for q in arr.to_local(poly)]
+    for column, sgn in (("top", 1.0), ("bottom", -1.0)):
+        reach = max([sgn * v - p.gap / 2 for _u, v in pts if sgn * v > 0], default=0.0)
+        out[column] = max(reach, p.cg_tooth + p.cg_bus_width, p.min_overlap) + 1.0
+    return out
+
+
 def finger_landings(spec: DeviceSpec, flow: Flow, st: FlowStep, arr: fg.FingerArray, p: fg.FingerParams,
                     config: LabConfig) -> tuple[dict[str, float], list[str]]:
     """Where each Hall-bar electrode starts on its finger (distance from the tip) (user, 2026-11-20: overlap the finger a
@@ -1341,12 +1645,19 @@ def _group_terminals(spec: DeviceSpec, flow: Flow, st: FlowStep, g: str, arr: fg
     """The electrodes one group needs, before routing: [{name, group, fixed (points of the part that is not routed: along
     the finger, or the contact), start, extra (metal of its own beyond the wire: a gate contact)}], notes."""
     title = ELECTRODE_GROUPS[g][0]
+    gr = _gr_terminals(spec, flow, st, g, config)
+    if gr is not None:
+        return gr
     if g in ("fingers", "contact_gate") and arr is None:
         raise ValueError("Generate the Hall bars (finger array) step first.")
     if g == "fingers":
         land, notes = finger_landings(spec, flow, st, arr, p, config)
         out = [{"name": t["name"], "group": g, "fixed": [tuple(q) for q in t["path"]], "start": tuple(t["path"][-1]), "extra": [],
-                "direction": tuple(t["direction"])} for t in fg.finger_terminals(arr, land=land)]
+                "direction": tuple(t["direction"])} for t in fg.finger_terminals(arr, land=land)
+               if st.use_fingers is None or t["name"] in st.use_fingers]
+        if st.use_fingers is not None:
+            notes = notes + [f"{ELECTRODE_GROUPS['fingers'][0]}: {len(out)} of {2 * arr.n} fingers connected (your choice: "
+                             f"{', '.join(t['name'] for t in out) or 'none'})."]
         return out, notes
     if g == "contact_gate":
         cg = flow.steps.get("contact_gate")
@@ -1373,9 +1684,170 @@ def _group_terminals(spec: DeviceSpec, flow: Flow, st: FlowStep, g: str, arr: fg
     return [{"name": GATE_NET[g], "group": g, "fixed": [c], "start": c, "extra": [disk], "contact": p.contact_size}], notes
 
 
+def _moved(polys, dx: float, dy: float) -> list:
+    return [[(float(q[0]) + dx, float(q[1]) + dy) for q in poly] for poly in polys]
+
+
+def shift_chip(spec: DeviceSpec, flow: Flow, dx: float, dy: float) -> None:
+    """Everything this device has on the chip moved by (dx, dy) µm (user, 2026-12-10: another bond-pad preset chosen — the
+    flakes, patterns, plans and image alignments keep their place relative to the bond-pad site, so they land on the new
+    one). The bond-pad lead check is dropped (other leads) and the checks are to be run again."""
+    if not (dx or dy):
+        return
+    for st in flow.steps.values():
+        for t in st.transforms.values():
+            t["tx_um"] = float(t["tx_um"]) + dx
+            t["ty_um"] = float(t["ty_um"]) + dy
+            for pr in t.get("pairs") or []:
+                if pr.get("um") is not None:
+                    pr["um"] = [float(pr["um"][0]) + dx, float(pr["um"][1]) + dy]
+        st.outlines = {u: _moved(p, dx, dy) for u, p in st.outlines.items()}
+        st.twisted = _moved(st.twisted, dx, dy)
+        st.shapes = {k: _moved(p, dx, dy) for k, p in st.shapes.items()}
+        st.debris = [dict(d, polygon=_moved([d["polygon"]], dx, dy)[0]) for d in st.debris if d.get("zone") != "leads"]
+        st.leads = None
+        st.accepted = [dict(a, x=float(a["x"]) + dx, y=float(a["y"]) + dy) for a in st.accepted]
+        for r in st.found_patterns.values():
+            if "cx" in r:
+                r["cx"], r["cy"] = float(r["cx"]) + dx, float(r["cy"]) + dy
+        if st.array and st.array.get("center"):
+            c = st.array["center"]
+            st.array["center"] = [float(c[0]) + dx, float(c[1]) + dy]
+        for r in st.routes:
+            if r.get("points_um"):
+                r["points_um"] = [[float(q[0]) + dx, float(q[1]) + dy] for q in r["points_um"]]
+        for pl in st.plan.values():
+            pl["cx"], pl["cy"] = float(pl["cx"]) + dx, float(pl["cy"]) + dy
+        if st.comb and st.comb.get("reach"):
+            st.comb["reach"] = {k: [float(q[0]) + dx, float(q[1]) + dy] for k, q in st.comb["reach"].items()}
+        if st.gr:
+            lay = st.gr.get("layout")
+            if lay and lay.get("frame"):
+                lay["frame"]["ox"] = float(lay["frame"]["ox"]) + dx
+                lay["frame"]["oy"] = float(lay["frame"]["oy"]) + dy
+            if st.gr.get("contact_end"):
+                ce = st.gr["contact_end"]
+                st.gr["contact_end"] = [float(ce[0]) + dx, float(ce[1]) + dy]
+        if st.lut:
+            t = st.lut.get("transform")
+            if t:
+                t["tx_um"], t["ty_um"] = float(t["tx_um"]) + dx, float(t["ty_um"]) + dy
+            if st.lut.get("stack"):
+                st.lut["stack"] = _moved(st.lut["stack"], dx, dy)
+        st.issues = []
+        st.exported = None
+    plan = (spec.stage2 or {}).get(AUTO_PLAN_KEY)
+    fr = (plan or {}).get("gr", {}).get("chip_frame") if isinstance(plan, dict) else None
+    if fr:
+        fr[2] = [float(fr[2][0]) + dx, float(fr[2][1]) + dy]
+    view = (flow.ui or {}).get("view")
+    if view:
+        view["cx"], view["cy"] = float(view["cx"]) + dx, float(view["cy"]) + dy
+
+
+def chip_offset(flow: Flow, bp: "BondPads | None", only=None) -> tuple[float, float] | None:
+    """How far this device's flakes and patterns (``only``: of what kind — "outlines", "shapes", "twisted") lie from the
+    bond pads' site when they are clearly on another chip (more than the site's radius + 1 mm away), else None."""
+    if bp is None:
+        return None
+    kinds = only or ("outlines", "shapes", "twisted")
+    pts = []
+    for st in flow.steps.values():
+        if "outlines" in kinds:
+            pts += [q for polys in st.outlines.values() for p in polys for q in p]
+        if "shapes" in kinds:
+            pts += [q for polys in st.shapes.values() for p in polys for q in p]
+        if "twisted" in kinds:
+            pts += [q for p in st.twisted for q in p]
+    if not pts:
+        return None
+    a = np.asarray([q[:2] for q in pts], float)
+    cx, cy = float(np.median(a[:, 0])), float(np.median(a[:, 1]))
+    sx, sy = bp.site
+    if math.hypot(cx - sx, cy - sy) <= (bp.site_radius_um or 400.0) + 1000.0:
+        return None
+    return cx - sx, cy - sy
+
+
+def _far(poly, site, reach: float) -> bool:
+    if not poly:
+        return False
+    a = np.asarray([q[:2] for q in poly], float)
+    return math.hypot(float(a[:, 0].mean()) - site[0], float(a[:, 1].mean()) - site[1]) > reach
+
+
+def stranded(flow: Flow, bp: "BondPads | None", presets=()) -> dict | None:
+    """Flakes / patterns / plans of this device lying on another chip's device site (left there by a bond-pad switch before
+    2026-12-10): {"count", "far" (median point), "dx", "dy" (the move onto this chip: from the preset whose site they lie on,
+    else from their median to this site), "from" (that preset's name or None)} — or None."""
+    if bp is None:
+        return None
+    reach = (bp.site_radius_um or 400.0) + 1000.0
+    polys = [p for st in flow.steps.values() for p in (*[q for ps in st.outlines.values() for q in ps], *st.twisted,
+                                                         *[q for ps in st.shapes.values() for q in ps])]
+    far = [p for p in polys if _far(p, bp.site, reach)]
+    if not far:
+        return None
+    pts = np.asarray([geo.centroid(p) for p in far], float)
+    mx, my = float(np.median(pts[:, 0])), float(np.median(pts[:, 1]))
+    src = None
+    for b in presets:                                    # the chip they were placed on: its device site holds them
+        if b.name != bp.name and math.hypot(mx - b.site[0], my - b.site[1]) <= (b.site_radius_um or 400.0) + 200.0:
+            src = b
+            break
+    ox, oy = (src.site if src is not None else (mx, my))
+    return {"count": len(far), "far": (mx, my), "dx": bp.site[0] - ox, "dy": bp.site[1] - oy,
+            "from": src.name if src is not None else None}
+
+
+def move_stranded(spec: DeviceSpec, flow: Flow, bp: "BondPads", dx: float, dy: float) -> int:
+    """Move what lies far from ``bp``'s device site (outlines, twisted regions, patterns, bubbles, plans, the graphene
+    layout) by (dx, dy) — what is already on this chip (aligned images, the bottom gate written here) stays. Returns the
+    number of polygons moved; the step findings are dropped (Check again)."""
+    reach = (bp.site_radius_um or 400.0) + 1000.0
+    site = bp.site
+    n = 0
+
+    def mv(polys):
+        nonlocal n
+        out = []
+        for p in polys:
+            if _far(p, site, reach):
+                n += 1
+                out.append(_moved([p], dx, dy)[0])
+            else:
+                out.append(p)
+        return out
+    for st in flow.steps.values():
+        st.outlines = {u: mv(p) for u, p in st.outlines.items()}
+        st.twisted = mv(st.twisted)
+        st.shapes = {k: mv(p) for k, p in st.shapes.items()}
+        st.debris = [dict(d, polygon=mv([d["polygon"]])[0]) for d in st.debris]
+        for pl in st.plan.values():
+            if math.hypot(pl["cx"] - site[0], pl["cy"] - site[1]) > reach:
+                pl["cx"], pl["cy"] = float(pl["cx"]) + dx, float(pl["cy"]) + dy
+        lay = (st.gr or {}).get("layout")
+        if lay and lay.get("frame") and math.hypot(lay["frame"]["ox"] - site[0], lay["frame"]["oy"] - site[1]) > reach:
+            lay["frame"]["ox"] += dx
+            lay["frame"]["oy"] += dy
+        st.issues = []
+    plan = (spec.stage2 or {}).get(AUTO_PLAN_KEY)
+    fr = (plan or {}).get("gr", {}).get("chip_frame") if isinstance(plan, dict) else None
+    if fr and math.hypot(fr[2][0] - site[0], fr[2][1] - site[1]) > reach:
+        fr[2] = [float(fr[2][0]) + dx, float(fr[2][1]) + dy]
+    view = (flow.ui or {}).get("view")
+    if view and math.hypot(view["cx"] - site[0], view["cy"] - site[1]) > reach:
+        view["cx"], view["cy"] = float(view["cx"]) + dx, float(view["cy"]) + dy
+    return n
+
+
 def bondpads_for(flow: Flow) -> BondPads | None:
-    """The flow's bond-pad preset (by name), or None."""
+    """The flow's bond pads: the device's own (``bondpads_file``) when set, else its preset (by name), or None."""
     from . import bondpads as _bp
+    if flow.bondpads_file:
+        own = _bp.read_file(flow.bondpads_file)
+        if own is not None and own.gds.is_file():
+            return own
     if not flow.bondpads:
         return None
     try:
@@ -1412,9 +1884,14 @@ def debris_inputs(spec: DeviceSpec, flow: Flow, key: str, bondpads: BondPads | N
     return metal, stack, region
 
 
-def set_debris(st: FlowStep, cands: list) -> None:
-    """Found features replace the earlier automatic ones; those drawn or edited by hand are kept."""
-    st.debris = [d for d in st.debris if d.get("how") != "auto"] + [c.to_json() for c in cands]
+def set_debris(st: FlowStep, cands: list, zone: str | None = None) -> None:
+    """Found features replace the earlier automatic ones of the same zone (None = round the device; "leads" = the bond-pad
+    region, check_leads); those drawn or edited by hand are kept."""
+    new = [c.to_json() if hasattr(c, "to_json") else dict(c) for c in cands]
+    if zone:
+        for d in new:
+            d["zone"] = zone
+    st.debris = [d for d in st.debris if d.get("how") != "auto" or d.get("zone") != zone] + new
     st.debris_looked = True
 
 
@@ -1422,6 +1899,36 @@ def set_debris(st: FlowStep, cands: list) -> None:
 AVOID_KINDS = ("bubble", "crack")
 #: Stray pieces that may conduct (graphite, metal dust): two electrodes over one would short (user, 2026-11-20).
 CONDUCTING_DEBRIS = ("flake", "particle")
+#: A stray flake's material from its colour (user, 2026-11-24): graphite (red), hBN (blue), anything else (green).
+FLAKE_MATERIALS = ("graphite", "hbn", "other")
+MATERIAL_NAMES = {"graphite": "graphite", "hbn": "hBN", "other": "other"}
+
+
+def conducting(d: dict) -> bool:
+    """A stray piece that may conduct: a particle, or a flake that is not hBN (graphite, or not known: a TMD, residue)."""
+    return d.get("kind") == "particle" or (d.get("kind") == "flake" and d.get("material") != "hbn")
+
+
+def objective_key(name: str) -> str | None:
+    """'20x' for an image key like '20x' or '20x#2'."""
+    m = re.match(r"(\d+)x", name or "")
+    return f"{m.group(1)}x" if m else None
+
+
+def label_materials(spec: DeviceSpec, config: LabConfig, items: list[dict]) -> int:
+    """Graphite / hBN / other for every stray flake with a colour reading (user, 2026-11-24): the thin-film model
+    (``ustack.thickness``). Flakes whose material was set by hand are kept. Returns how many were labelled."""
+    from . import thickness
+    n = 0
+    for d in items:
+        col = d.get("colour")
+        if d.get("kind") != "flake" or not col or d.get("material_how") == "hand":
+            continue
+        r = thickness.classify_rgb(col["rgb"], col["substrate"], col.get("saturated", 0.0), config,
+                                   objective_key(d.get("image", "")), spec)
+        d["material"], d["material_text"], d["material_sure"] = r.material, r.text(), bool(r.sure)
+        n += 1
+    return n
 
 
 def defect_region(flow: Flow, key: str, config: LabConfig, kinds: tuple[str, ...] = AVOID_KINDS):
@@ -1489,6 +1996,180 @@ def debris_at(flow: Flow, key: str) -> list[dict]:
     return flow.steps[src].debris if src else []
 
 
+# ====================================================================== bond-pad leads (user, 2026-11-24)
+#: The bond-pad region is read at this scale (µm/px; the 5x image's own is ~0.5); the metal is masked this many px round.
+LEAD_WORK_UM = 0.6
+LEAD_MASK_PX = 2
+#: A flake within this of a lead touches it (the mask above + the 5x alignment error; program choice).
+LEAD_TOUCH_UM = 2.5
+#: Pieces smaller than this are not looked at in the bond-pad region (µm²; dust between leads ~10 µm apart cannot bridge them).
+LEAD_MIN_AREA_UM2 = 4.0
+
+
+def lead_nets(bondpads: BondPads) -> tuple[list[dict], list[int], list]:
+    """The bond-pad leads round the site (``pad_ends`` order = the leads electrodes are routed to) and the metal piece each
+    belongs to (a lead and its pad: one net): (ends, net index per end, net regions)."""
+    ends = bondpads.pad_ends()
+    nets = geo.to_polys(geo.regions(bondpads.layer_polys("pads")).merged())
+    regs = [geo.region(q) for q in nets]
+    of = []
+    for e in ends:
+        r = geo.sized(geo.region(e["poly"]), -0.05)
+        hit = [i for i, rg in enumerate(regs) if not (rg & r).is_empty()]
+        of.append(hit[0] if hit else -1)
+    return ends, of, regs
+
+
+def lead_region(bondpads: BondPads, frame: Poly | None = None) -> list[Poly]:
+    """Where to look for stray flakes on the bond-pad leads: the hull of the pads round the site (∩ the image's frame),
+    outside the inner hull the device's Find looks in."""
+    import cv2
+    pts = np.array([q for poly in bondpads.layer_polys("pads") for q in poly], float)
+    if len(pts) < 3:
+        return []
+    hull = geo.region([tuple(map(float, q)) for q in cv2.convexHull(pts.astype(np.float32)).reshape(-1, 2)])
+    if frame:
+        hull &= geo.region(frame)
+    return geo.to_polys(hull.merged())
+
+
+def check_leads(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig, bondpads: BondPads, images: list) -> dict:
+    """Stray flakes on the bond-pad leads (user, 2026-11-24): in the step's lowest-magnification aligned image (the 5x:
+    it holds the whole fan-out) every piece off the metal in the bond-pad region is found and its material read from its
+    colour (graphite / hBN / other); they join the step's bubbles / cracks / stray flakes as zone "leads" (the device's
+    own Find keeps them; Draw / edit… corrects them). ``images`` = [(objective, image, Similarity)]. Returns the record
+    kept in ``FlowStep.leads``; :func:`lead_status` then says which leads graphite joins."""
+    from . import debris
+    if not images:
+        raise ValueError("Align the step's 5x image to the bond pads first: it holds the whole bond-pad region.")
+    name, img, sim = min(images, key=lambda t: mag(t[0]) or 1e9)
+    h, w = img.shape[:2]
+    frame = [tuple(map(float, q)) for q in sim.apply([(0, 0), (w, 0), (w, h), (0, h)])]
+    region = lead_region(bondpads, frame)
+    if not region:
+        raise ValueError(f"The {name} image does not show the bond-pad leads round the site.")
+    metal, stack, _inner = debris_inputs(spec, flow, key, bondpads)
+    metal = metal + bondpads.layer_polys("pads") + bondpads.layer_polys("markers") + bondpads.layer_polys("landing")
+    cands = debris.find_in_image(img, sim, metal, stack, region, image_name=name, min_area_um2=LEAD_MIN_AREA_UM2,
+                                 work_um=LEAD_WORK_UM, grow_px=LEAD_MASK_PX, on_stack=False)
+    for c in cands:
+        c.kind, c.score = "flake", 0.5
+    st = flow.step(key)
+    set_debris(st, cands, zone="leads")
+    label_materials(spec, config, [d for d in st.debris if d.get("zone") == "leads"])
+    import datetime as _dt
+    ends, _of, _r = lead_nets(bondpads)
+    covered = geo.regions(region).merged()
+    seen = sum(1 for e in ends if not (geo.region(e["poly"]) & covered).is_empty())
+    st.leads = {"image": name, "date": _dt.date.today().isoformat(), "found": len(cands), "leads_seen": seen, "leads": len(ends)}
+    return st.leads
+
+
+def lead_status(flow: Flow, key: str, bondpads: BondPads | None) -> dict:
+    """Which bond-pad leads are joined by stray flakes (from the step's bubbles / cracks / stray flakes, both zones): a
+    graphite flake touching two leads' metal shorts them — neither may be used; a flake of unknown material (or an hBN
+    that graphite fits almost as well) doing so is a *possible* short (said, the leads kept). Leads are numbered from 1
+    in ``pad_ends`` order. Returns {"unavailable": [i…], "shorts": [{"leads", "where", "material"}], "possible": [...],
+    "total": n}."""
+    out = {"unavailable": [], "shorts": [], "possible": [], "total": 0}
+    if bondpads is None:
+        return out
+    items = [d for d in debris_at(flow, key) if d.get("kind") == "flake" and len(d.get("polygon") or []) >= 3]
+    ends, of, regs = lead_nets(bondpads)
+    out["total"] = len(ends)
+    if not items:
+        return out
+    ends_of_net: dict[int, list[int]] = {}
+    for i, n in enumerate(of):
+        ends_of_net.setdefault(n, []).append(i)
+    parent = list(range(len(regs)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+    boxes = [r.bbox() for r in regs]
+    for d in items:
+        poly = [tuple(q) for q in d["polygon"]]
+        grown = geo.sized(geo.region(poly), LEAD_TOUCH_UM)
+        gb = grown.bbox()
+        touch = [i for i, (r, b) in enumerate(zip(regs, boxes)) if b.overlaps(gb) and not (r & grown).is_empty()]
+        leads = sorted({e for n in touch for e in ends_of_net.get(n, [])})
+        if len(touch) < 2 or len(leads) < 1:
+            continue
+        mat = d.get("material") or "other"
+        rec = {"leads": [e + 1 for e in leads], "where": list(geo.centroid(poly)), "material": mat}
+        if mat == "graphite":
+            out["shorts"].append(rec)
+            for a in touch[1:]:
+                parent[find(a)] = find(touch[0])
+        elif mat == "other" or not d.get("material_sure", True):
+            out["possible"].append(rec)
+    groups: dict[int, list[int]] = {}
+    for n in range(len(regs)):
+        groups.setdefault(find(n), []).append(n)
+    bad = set()
+    for members in groups.values():
+        if len(members) > 1:
+            for n in members:
+                bad |= set(ends_of_net.get(n, []))
+    out["unavailable"] = sorted(bad)
+    return out
+
+
+def electrodes_needed(spec: DeviceSpec, flow: Flow, config: LabConfig) -> dict[str, int]:
+    """How many bond-pad leads the electrodes need, by group: the Hall-bar fingers chosen, the contact-gate bus ends, one
+    per gate."""
+    need: dict[str, int] = {}
+    st = flow.step("electrodes")
+    arr = _array_of(flow, "electrodes")
+    for g in electrode_groups(spec):
+        if g == "fingers" and arr is not None:
+            names = [f.name for f in arr.fingers()]
+            need[g] = len([n for n in names if st.use_fingers is None or n in st.use_fingers])
+        elif g == "contact_gate":
+            cg = flow.steps.get("contact_gate")
+            if arr is not None and cg is not None and cg.shapes.get("contact_gates"):
+                try:
+                    need[g] = len(fg.cg_terminals(arr, cg.shapes["contact_gates"], arr.params.electrode_width))
+                except Exception:
+                    need[g] = 2
+        elif g in GATE_NET:
+            need[g] = 1
+    return need
+
+
+def leads_text(flow: Flow, key: str, bondpads: BondPads | None, config: LabConfig, spec: DeviceSpec) -> tuple[str, bool]:
+    """The lead check said in words, and whether there are enough leads for the electrodes."""
+    if bondpads is None:
+        return "No bond pads chosen.", True
+    stat = lead_status(flow, key, bondpads)
+    st = flow.step(key)
+    need = electrodes_needed(spec, flow, config)
+    n_need = sum(need.values())
+    free = stat["total"] - len(stat["unavailable"])
+    parts = []
+    if st.leads:
+        parts.append(f"Checked in the {st.leads['image']} image ({st.leads.get('found', 0)} pieces in the bond-pad region"
+                     + (f"; it shows {st.leads['leads_seen']} of the {st.leads['leads']} leads" if st.leads.get("leads_seen", 0)
+                        < st.leads.get("leads", 0) else "") + ").")
+    else:
+        parts.append("Not checked yet (only the flakes round the device are known).")
+    if stat["shorts"]:
+        parts.append("Shorted by graphite: " + "; ".join("leads " + ", ".join(map(str, r["leads"])) for r in stat["shorts"])
+                     + f" — not used ({len(stat['unavailable'])}).")
+    if stat["possible"]:
+        parts.append("Possibly joined (a flake of uncertain material): " + "; ".join(
+            "leads " + ", ".join(map(str, r["leads"])) for r in stat["possible"]) + " — kept; check them (Draw / edit… sets the material).")
+    parts.append(f"{free} of {stat['total']} leads usable; the electrodes need {n_need}"
+                 + (" (" + ", ".join(f"{ELECTRODE_GROUPS[g][0].lower()} {v}" for g, v in need.items()) + ")" if need else "") + ".")
+    enough = free >= n_need
+    if not enough:
+        parts.append(f"Not enough bond-pad leads: {n_need - free} short. Choose fewer Hall-bar fingers (Fingers to connect…).")
+    return " ".join(parts), enough
+
+
 def landing_square(end: dict, side: float) -> Poly:
     """The square an electrode ends in: ``side`` µm, centred on the end of its bond-pad lead, along the lead."""
     (mx, my), (dx, dy) = end["mid"], end["dir"]
@@ -1500,11 +2181,25 @@ def _route_obstacles(spec: DeviceSpec, flow: Flow, st: FlowStep, config: LabConf
                      owner_of_end: dict[int, str], groups: list[str], spacing: float, gclr: float):
     from .router import Obstacle
     obs: list[Obstacle] = []
-    for k, other in flow.steps.items():                # the patterned metal: fingers, contact-gate combs (one piece each)
-        if k == "electrodes":
+    gr_on = gr_mode(flow) and gr_layout(flow, st.key) is not None
+    gate_owner = {"top_gate": "TG" if "top_gate" in groups else None, "bottom_gate": "BG" if "bottom_gate" in groups else None}
+    for k, other in flow.steps.items():                # the patterned metal: fingers, contact-gate combs, metal gates (one piece each)
+        if k in ("electrodes", st.key) or k not in flow.order:
             continue
-        for polys in pattern_shapes(flow, "electrodes", k).values():
-            obs += [Obstacle([q], True, spacing) for q in polys]
+        for purpose, polys in pattern_shapes(flow, st.key, k).items():
+            if purpose in ETCH_PURPOSES:               # etch masks are not metal
+                continue
+            obs += [Obstacle([q], True, spacing, gate_owner.get(purpose)) for q in polys]
+    if gr_on:                                          # the graphene left after the etches: the arms, the kept strip under
+        lay = gr_layout(flow, st.key)                  # the top-gate lead (a 1D contact on either would short)
+        gp = gh.GrParams.from_config(config)
+        fr = lay.frame
+        obs += [Obstacle([q], True, spacing) for s_ in lay.strips for q in fr.polys_chip(gh.strip_region(s_, gp))]
+        strip = (gh.kept_region(lay, gp) - gh.hallbar_square(lay, gp)).merged()
+        if not strip.is_empty():
+            obs.append(Obstacle(fr.polys_chip(strip), True, spacing, gate_owner.get("top_gate")))
+        if not any((flow.steps.get(k) and flow.steps[k].shapes.get("top_gate")) for k in flow.order):
+            obs.append(Obstacle(fr.polys_chip(gh.top_gate_region(lay, gp)), True, spacing, gate_owner.get("top_gate")))
     for o, (_t, purpose, _f) in ELECTRODE_GROUPS.items():     # the electrodes of the groups kept
         if o not in groups:
             obs += [Obstacle([q], True, spacing) for q in st.shapes.get(purpose, [])]
@@ -1522,6 +2217,8 @@ def _route_obstacles(spec: DeviceSpec, flow: Flow, st: FlowStep, config: LabConf
         mat = config.material(l.material) if l.material else None
         out = st.outlines.get(l.uid)
         if not on_chip(l.uid) or mat is None or mat.conducting != "yes" or mat.category in ("metal", "substrate"):
+            continue
+        if gr_on and l.function == "device_layer":      # etched: only the arms and the kept strip are left (above)
             continue
         cover = kdb.Region()
         for above in spec.layers[i + 1:]:
@@ -1546,12 +2243,12 @@ def _route_obstacles(spec: DeviceSpec, flow: Flow, st: FlowStep, config: LabConf
     # bubbles, cracks, stray flakes (user, 2026-11-20): no electrode lands on them
     dclr = config.value("ebl.defect_clearance_um")
     for d in debris_at(flow, st.key):
-        if len(d.get("polygon") or []) >= 3:
+        if len(d.get("polygon") or []) >= 3 and d.get("zone") != "leads":
             # a particle (dust, residue) is avoided where there is room; stray flakes, bubbles and cracks are not crossed
             # (but for a lead with no other way)
             hard = d.get("kind") != "particle"
             obs.append(Obstacle([[tuple(q) for q in d["polygon"]]], hard, float(dclr or 0.0), relax=hard, ownable=False,
-                                exclusive=d.get("kind") in CONDUCTING_DEBRIS))   # a flake: one lead at most (two would short)
+                                exclusive=conducting(d)))   # a flake that may conduct: one lead at most (two would short)
     return obs
 
 
@@ -1575,7 +2272,14 @@ def _route_electrodes(spec: DeviceSpec, flow: Flow, st: FlowStep, groups: list[s
                 raise
             errors[g] = str(exc)
             st.group_notes[g] = [f"{ELECTRODE_GROUPS[g][0]}: not drawn — {exc}"]
-    free = [i for i in range(len(ends)) if i not in used]
+    shorted = set(lead_status(flow, st.key, bondpads)["unavailable"])      # leads joined by graphite: never used
+    free = [i for i in range(len(ends)) if i not in used and i not in shorted]
+    if len(terms) > len(free):
+        raise ValueError(
+            f"Not enough bond-pad leads: {len(terms)} electrodes need one each, but only {len(free)} of the {len(ends)} leads "
+            "are free (" + ", ".join(x for x in (f"{len(used)} used by the other electrode groups" if used else "",
+                                                 f"{len(shorted)} shorted by graphite" if shorted else "") if x)
+            + "). Connect fewer Hall-bar fingers: Electrodes card › Fingers to connect….")
     centre = arr.center if arr is not None else (float(np.mean([t["start"][0] for t in terms])) if terms else 0.0,
                                                   float(np.mean([t["start"][1] for t in terms])) if terms else 0.0)
     # a pad whose landing square would lie on a stray flake / bubble / crack is used only when there is no other
@@ -1870,7 +2574,7 @@ def sync_layout_from_chip(spec: DeviceSpec, flow: Flow) -> list[str]:
 
 
 def _plan_frame(spec: DeviceSpec, flow: Flow) -> tuple[np.ndarray, np.ndarray] | None:
-    frame = layout_frame(spec, on_chip_outlines(spec, flow))
+    frame = layout_frame(spec, on_chip_outlines(spec, flow)) or auto_chip_frame(spec, flow)
     if frame is None or np.linalg.det(frame[0]) < 0:      # a mirrored frame cannot be a plan (turn + shift)
         return None
     return frame
@@ -1925,16 +2629,44 @@ def layout_from_plan(spec: DeviceSpec, flow: Flow, st: "FlowStep", uid: str) -> 
 #: step's pattern (which then takes its place).
 AUTO_PLAN_KEY = "auto_design"
 AUTO_PLAN_PATTERNS = {"hall_bar_contacts": "fingers", "contact_gate": "comb", "leads": "zones"}
+#: The graphene metal-gate workflow's planned metal (user, 2026-12-08; ``autolayout_gr``): metal layer function → the key in
+#: ``plan["gr"]["metal"]``, and the Stage 2 step / purposes that replace it once generated.
+GR_PLAN_PATTERNS = {"bottom_gate": "bottom_gate", "top_gate": "top_gate", "hall_bar_contacts": "contacts"}
+GR_PATTERN_LAYERS = {"bottom_gate": ("metal_bottom_gate", ("bottom_gate",)), "top_gate": ("metal_top_gate", ("top_gate",)),
+                     "hall_bar_contacts": ("contacts", ("contacts",))}
+
+
+def auto_chip_frame(spec: DeviceSpec, flow: "Flow | None") -> tuple[np.ndarray, np.ndarray] | None:
+    """Flake layout → chip as the graphene auto design planned the drop of the stack on the bottom gate (only while no flake
+    is on the chip: then the fabricated flakes set the frame)."""
+    plan = (spec.stage2 or {}).get(AUTO_PLAN_KEY)
+    fr = (plan or {}).get("gr", {}).get("chip_frame") if isinstance(plan, dict) else None
+    if not fr or (flow is not None and not gr_mode(flow)):
+        return None
+    (a, b), (c, d), (tx, ty) = fr
+    return np.array([[a, b], [c, d]], float), np.array([tx, ty], float)
+
+
+def _pattern_layer(layer, flow: "Flow | None"):
+    """(step, purposes) of a patterned metal layer for Flake layout / the Structure tab, or None."""
+    if layer.function in GR_PATTERN_LAYERS and (flow is None or gr_mode(flow)) and ebl_steps.is_metal(layer):
+        if flow is not None or layer.function != "hall_bar_contacts":
+            return GR_PATTERN_LAYERS[layer.function]
+    return PATTERN_LAYERS.get(layer.function)
 
 
 def auto_plan(spec: DeviceSpec) -> dict | None:
     """The metal parts the auto design planned when its layout was applied (fingers, contact gate, gate-contact places),
     or None."""
     plan = (spec.stage2 or {}).get(AUTO_PLAN_KEY)
-    return plan if isinstance(plan, dict) and (plan.get("fingers") or plan.get("comb") or plan.get("zones")) else None
+    return plan if isinstance(plan, dict) and (plan.get("fingers") or plan.get("comb") or plan.get("zones") or plan.get("gr")) \
+        else None
 
 
 def auto_plan_polys(plan: dict | None, function: str) -> list[Poly]:
+    if plan and plan.get("gr"):
+        got = (plan["gr"].get("metal") or {}).get(GR_PLAN_PATTERNS.get(function, ""), [])
+        return [[(float(x), float(y)) for x, y in poly] for poly in got if len(poly) >= 3]
     if not plan or function not in AUTO_PLAN_PATTERNS:
         return []
     got = plan.get(AUTO_PLAN_PATTERNS[function]) or []
@@ -1948,6 +2680,9 @@ def _pattern_frame(spec: DeviceSpec, flow: Flow, view: dict) -> tuple[np.ndarray
     all (a plan is the traced border turned and moved, so it fixes the frame too)."""
     if view["frame"] is not None:
         return view["frame"]
+    af = auto_chip_frame(spec, flow)
+    if af is not None:
+        return af
     every: dict[str, tuple[str, list[Poly]]] = {}
     for k in flow.order:
         st = flow.steps.get(k)
@@ -1981,9 +2716,10 @@ def layout_patterns(spec: DeviceSpec, flow: Flow, view: dict | None = None,
             window = geo.region(geo.rect(x0 - m, y0 - m, x1 + m, y1 + m))
     out: dict[str, list[Poly]] = {}
     for layer in spec.layers[1:]:
-        if layer.function not in PATTERN_LAYERS:
+        kp = _pattern_layer(layer, flow)
+        if kp is None:
             continue
-        k, purposes = PATTERN_LAYERS[layer.function]
+        k, purposes = kp
         st = flow.steps.get(k)
         raw = [q for purpose in purposes for q in ((st.shapes.get(purpose) or []) if st else [])]
         if raw:                                         # generated in Stage 2: replaces the plan
@@ -2006,7 +2742,7 @@ def not_yet_on_chip(spec: DeviceSpec, flow: Flow, key: str) -> dict[str, Poly]:
     """Flakes not on the chip at step ``key`` (above its own layer) with no outline there, at the place Flake layout gives
     them on the chip (through the frame the fabricated flakes set): for the EBL canvas's "planned" layers."""
     st = flow.steps.get(key)
-    frame = layout_frame(spec, on_chip_outlines(spec, flow))
+    frame = layout_frame(spec, on_chip_outlines(spec, flow)) or auto_chip_frame(spec, flow)
     if st is None or frame is None:
         return {}
     present = set(present_layers(spec, key))
@@ -2019,12 +2755,105 @@ def not_yet_on_chip(spec: DeviceSpec, flow: Flow, key: str) -> dict[str, Poly]:
     return out
 
 
-def structure_footprints(spec: DeviceSpec, flow: Flow) -> tuple[dict[str, list[Poly]], str] | None:
+# ====================================================================== etches in Flake layout and the Structure tab
+#: The etch steps (no layer of their own) → the purpose of their exposure (user, 2026-12-10: "for all stacks requiring
+#: etch, show the etching border in Flake layout; in Structure, the stack before or after etch").
+ETCH_STEPS = {"board_etch": "board_etch", "stack_etch": "hallbar_etch"}
+
+
+def etch_patterns(spec: DeviceSpec, flow: Flow, view: dict | None = None, config: LabConfig | None = None) -> list[dict]:
+    """The device's etches in process order, in the Flake-layout frame: [{"step", "name", "mask" (the exposure: what the
+    etch removes), "source": "stage2" | "plan"}]. Stage 2's exposure where that step has one (generated or drawn), else
+    the graphene auto design's plan (the Hall-bar etch it planned; the board etch = the flakes there, grown by
+    ``ebl.etch_mask_overhang_um`` when set, minus the kept window). An etch with neither is left out."""
+    view = view or layout_view(spec, flow)
+    plan = auto_plan(spec)
+    gr = (plan or {}).get("gr") or {}
+    frame = None
+    out = []
+    for k in flow.order:
+        purpose = ETCH_STEPS.get(k)
+        if purpose is None:
+            continue
+        st = flow.steps.get(k)
+        raw = [q for q in ((st.shapes.get(purpose) or []) if st else []) if len(q) >= 3]
+        mask, src = [], ""
+        if raw:
+            frame = frame or _pattern_frame(spec, flow, view)
+            if frame is not None:
+                mask, src = [to_layout(frame, q) for q in raw], "stage2"
+        if not mask and gr:
+            mask, src = _planned_etch(spec, k, gr, view, config), "plan"
+        if mask:
+            out.append({"step": k, "name": STEPS[k].name, "mask": mask, "source": src})
+    return out
+
+
+def _planned_etch(spec: DeviceSpec, key: str, gr: dict, view: dict, config: LabConfig | None) -> list[Poly]:
+    """The exposure of etch step ``key`` as the graphene auto design planned it (Flake-layout frame), or []."""
+    metal = gr.get("metal") or {}
+    P = lambda v: [[(float(x), float(y)) for x, y in poly] for poly in (v or []) if len(poly) >= 3]   # noqa: E731
+    if key == "stack_etch":
+        got = P(metal.get("hallbar_etch"))
+        if got or config is None or not gr.get("layout") or not gr.get("chip_frame"):
+            return got
+        try:                                            # a plan applied before 2026-12-10: rebuilt from its Hall bar
+            lay = gh.GrLayout.from_json(gr["layout"])
+            gp = gh.GrParams.from_config(config)
+            (a, b), (c, d), (tx, ty) = gr["chip_frame"]
+            fr = (np.array([[a, b], [c, d]], float), np.array([tx, ty], float))
+            return [to_layout(fr, q) for q in lay.frame.polys_chip(gh.hallbar_etch(lay, gp))]
+        except (MissingValues, KeyError, TypeError, ValueError):
+            return []
+    if key == "board_etch":
+        kept = P(metal.get("kept"))
+        if not kept:
+            return []
+        present = set(present_layers(spec, key))
+        flakes = []
+        for layer in spec.layers[1:]:
+            if layer.uid not in present or ebl_steps._metal_part(layer):
+                continue
+            flakes += view["fixed"].get(layer.uid) or ([[tuple(q) for q in layer.outline]] if layer.outline else [])
+        if not flakes:
+            return []
+        over = config.value("ebl.etch_mask_overhang_um") if config is not None else None
+        reg = geo.regions(flakes).merged()
+        if over:
+            reg = geo.sized(reg, float(over))
+        return geo.to_polys(reg - geo.regions(kept).merged())
+    return []
+
+
+def etched_footprints(spec: DeviceSpec, flakes: dict[str, list[Poly]], pats: dict[str, list[Poly]],
+                      etches: list[dict]) -> dict[str, list[Poly]]:
+    """The flakes after every etch (Flake-layout frame): each etch removes its exposure from every flake on the chip at that
+    step, but where metal written before it lies over the flake (a metal top gate protects the channel under it). Metal is
+    not etched."""
+    out = {u: list(p) for u, p in flakes.items()}
+    for e in etches:
+        present = set(present_layers(spec, e["step"]))
+        mask = geo.regions(e["mask"]).merged()
+        for uid, polys in list(out.items()):
+            layer = spec.layer(uid)
+            if uid not in present or layer is None or ebl_steps._metal_part(layer) or not polys:
+                continue
+            idx = spec.layers.index(layer)
+            guard = [q for u2, ps in pats.items() if u2 in present and spec.layer(u2) is not None
+                     and spec.layers.index(spec.layer(u2)) > idx and ebl_steps._metal_part(spec.layer(u2)) for q in ps]
+            cut = (mask - geo.regions(guard).merged()) if guard else mask
+            out[uid] = geo.to_polys(geo.regions(polys).merged() - cut)
+    return out
+
+
+def structure_footprints(spec: DeviceSpec, flow: Flow, etched: bool = False,
+                         config: LabConfig | None = None) -> tuple[dict[str, list[Poly]], str] | None:
     """The 3D stack of the Structure tab once a flake is on the chip (user, 2026-11-19 / 20) or the auto design has planned
     the metal (2026-11-21), in the Flake-layout frame: fabricated flakes as Stage 2 found them, the flakes still to come
     where Flake layout has them, and the patterned metal (fingers, contact gate, electrodes) as Stage 2 generated it, else
     as the auto design planned it (``layout_patterns``; neither = nothing drawn). Centred on the twisted region (else the
-    flakes). None while there is neither."""
+    flakes). None while there is neither. ``etched`` (user, 2026-12-10): the flakes after the device's etches
+    (``etch_patterns`` / ``etched_footprints``)."""
     view = layout_view(spec, flow)
     frame = view["frame"]
     sources: dict[str, str] = {}
@@ -2035,6 +2864,9 @@ def structure_footprints(spec: DeviceSpec, flow: Flow) -> tuple[dict[str, list[P
     for layer in spec.layers[1:]:
         if layer.uid not in flakes and layer.outline and layer.function not in PATTERN_LAYERS:
             flakes[layer.uid] = [[tuple(q) for q in layer.outline]]
+    etches = etch_patterns(spec, flow, view, config) if etched else []
+    if etches:
+        flakes = etched_footprints(spec, flakes, pats, etches)
     pts = [q for polys in flakes.values() for poly in polys for q in poly] or \
           [q for polys in pats.values() for poly in polys for q in poly]
     xs, ys = [q[0] for q in pts], [q[1] for q in pts]
@@ -2048,17 +2880,21 @@ def structure_footprints(spec: DeviceSpec, flow: Flow) -> tuple[dict[str, list[P
         bx0, by0, bx1, by1 = geo.bbox(geo.regions(auto_plan_polys(plan, "hall_bar_contacts")
                                                   + auto_plan_polys(plan, "contact_gate")).merged())
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
+    elif plan and plan.get("gr") and (plan["gr"].get("metal") or {}).get("arms"):
+        bx0, by0, bx1, by1 = geo.bbox(geo.regions([[tuple(q) for q in p] for p in plan["gr"]["metal"]["arms"]]).merged())
+        cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
     else:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     out: dict[str, list[Poly]] = {}
     patterns, planned = [], []
     for layer in spec.layers[1:]:
-        if layer.function in PATTERN_LAYERS:
+        kp = _pattern_layer(layer, flow)
+        if kp is not None:
             polys = pats.get(layer.uid) or []
             if not polys:
                 out[layer.uid] = []                    # not designed yet: nothing drawn
                 continue
-            (planned if sources.get(layer.uid) == "plan" else patterns).append(STEPS[PATTERN_LAYERS[layer.function][0]].name)
+            (planned if sources.get(layer.uid) == "plan" else patterns).append(STEPS[kp[0]].name)
         elif layer.uid in flakes:
             polys = flakes[layer.uid]
         else:
@@ -2071,6 +2907,8 @@ def structure_footprints(spec: DeviceSpec, flow: Flow) -> tuple[dict[str, list[P
         bits.append(f"patterns: {', '.join(patterns)}")
     if planned:
         bits.append(f"planned by the auto design: {', '.join(planned)}")
+    if etches:
+        bits.append("after " + ", ".join(e["name"] + (" (planned)" if e["source"] == "plan" else "") for e in etches))
     return out, "; ".join(bits)
 
 
@@ -2115,7 +2953,7 @@ def rule_report(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> li
     if not st.shapes:
         return [_row("Pattern generated", "Generate first", "nothing drawn", "unchecked")]
     for purpose, polys in gds_shapes(st.shapes).items():          # the electrode groups together: one GDS layer
-        if polys and not purpose.startswith("ref_"):
+        if polys and not purpose.startswith("ref_") and purpose not in ETCH_PURPOSES:      # (etch masks are not metal)
             rows += _limit_rows(purpose, geo.regions(polys).merged(), config)
     p = params_for(st, config)
     arr = _array_of(flow, key)
@@ -2312,7 +3150,7 @@ def rule_report(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> li
                 elif dclr and not (metal & geo.sized(r, float(dclr) - 0.01)).is_empty():
                     near.append(geo.centroid(d["polygon"]))
             shared = []                                # one electrode at most over each flake (two would short through it)
-            for d in [d for d in debris_at(flow, st.key) if d.get("kind") in CONDUCTING_DEBRIS]:
+            for d in [d for d in debris_at(flow, st.key) if conducting(d)]:
                 r = geo.region([tuple(q) for q in d["polygon"]])
                 if sum(1 for _g, q in pieces if not (geo.region(q) & r).is_empty()) > 1:
                     shared.append(geo.centroid(d["polygon"]))
@@ -2339,6 +3177,20 @@ def rule_report(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> li
                     thin.append(tuple(e["mid"]))
             rows.append(_row("Electrodes land on their bond-pad leads", f"{landing:g} µm square over each lead's end",
                              "all" if not thin else f"{len(thin)} with too little overlap", "met" if not thin else "violated", thin[:5]))
+    if key == "electrodes" and bondpads_for(flow) is not None and (st.leads or any(d.get("kind") == "flake" for d in debris_at(flow, key))):
+        bp = bondpads_for(flow)
+        stat = lead_status(flow, key, bp)
+        ends = bp.pad_ends()
+        in_use = [r["pad_tip"] for r in st.routes if r.get("pad_tip") is not None]
+        bad = [i for i in in_use if i in stat["unavailable"]]
+        rows.append(_row("Electrodes off bond-pad leads shorted by graphite", "none on a shorted lead",
+                         "none" if not bad else "leads " + ", ".join(str(i + 1) for i in bad), "met" if not bad else "violated",
+                         [tuple(ends[i]["mid"]) for i in bad][:5]))
+        _txt, enough = leads_text(flow, key, bp, config, spec)
+        need = sum(electrodes_needed(spec, flow, config).values())
+        free = stat["total"] - len(stat["unavailable"])
+        rows.append(_row("Enough usable bond-pad leads", f"{need} (one per electrode)", f"{free} usable of {stat['total']}",
+                         "met" if enough else "violated"))
     if key == "electrodes" and st.shapes.get(ELECTRODE_GROUPS["fingers"][1]):
         flakes, unlocated = flakes_over_fingers(spec, st, config)
         if flakes:
@@ -2374,9 +3226,181 @@ def rule_report(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> li
                              "clear" if not on and not near else (f"{len(on)} on" if on else "")
                              + (", " if on and near else "") + (f"{len(near)} closer" if near else ""),
                              "warning" if on or near else "met", (on + near)[:5], rule_id="rule:ebl.defect_clearance_um"))
+    if gr_mode(flow) and key in ebl_steps.GR_STEPS:
+        rows += _gr_rows(spec, flow, key, config)
     for r in rows:
         if not r.get("rule_id"):
             r["rule_id"] = next((k for text, k in ROW_RULES if text in r["rule"]), None)
+    return rows
+
+
+def _gr_top_gate_rows(spec, flow, key, st, config, tg, bg_loc, chip) -> list[dict]:
+    """The metal top gate as drawn (user, 2026-12-09): a strip parallel to the bottom gate and over it; on the top hBN
+    wherever graphene lies under it (the top hBN need not cover the rest of the graphene)."""
+    rows = []
+    if tg.is_empty():
+        return rows
+    bg = chip(bg_loc) if not bg_loc.is_empty() else kdb.Region()
+    if not bg.is_empty():
+        over = (tg & bg).merged()
+        if over.is_empty():
+            rows.append(_row("Top gate parallel to the bottom gate, over it", "the two metal strips overlap", "no overlap", "violated"))
+        else:
+            big = max(geo.to_polys(over), key=lambda q: geo.area(geo.region(q)))
+            turn = abs(math.remainder(gh.gate_axis([big]) - gh.gate_axis(geo.to_polys(bg)), 180.0))   # longest edges
+            rows.append(_row("Top gate parallel to the bottom gate, over it", "along the bottom gate (± 2°)", f"{turn:.1f}° off",
+                             "met" if turn <= 2.0 else "violated", [tuple(geo.centroid(big))]))
+    try:
+        from .autolayout_gr import top_hbn_uids
+        tops = top_hbn_uids(spec, config)
+    except Exception:                       # noqa: BLE001 — a stack the graphene auto design does not take
+        tops = []
+    gr = graphene_polys(spec, st)
+    if tops and gr:
+        hbn = [q for u in tops for q in (st.outlines.get(u) or [])]
+        if not hbn:
+            rows.append(_row("Top gate on the top hBN wherever graphene is under it", "the top hBN located", "not located", "unchecked"))
+        else:
+            bare = ((tg & geo.regions(gr).merged()) - geo.regions(hbn).merged()).merged()
+            bare = geo.sized(geo.sized(bare, -0.01), 0.01)
+            rows.append(_row("Top gate on the top hBN wherever graphene is under it", "no metal on bare graphene",
+                             "on the hBN" if bare.is_empty() else f"{geo.area(bare):.2f} µm² on bare graphene",
+                             "met" if bare.is_empty() else "violated", [geo.centroid(q) for q in geo.to_polys(bare)][:5]))
+    return rows
+
+
+def _gr_rows(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> list[dict]:
+    """Check rows of the graphene metal-gate workflow (the Hall-bar plan, and the step's pattern as it is now)."""
+    st = flow.step(key)
+    lay = gr_layout(flow, key)
+    if key == "metal_bottom_gate":
+        return []
+    if lay is None:
+        return [_row("Hall-bar plan", "fitted at the board etch (or top gate / Hall-bar etch)", "none yet", "unchecked")]
+    try:
+        gp = gh.GrParams.from_config(config)
+    except MissingValues:
+        return [_row("Hall-bar plan", "the graphene presets", "some not set", "unchecked")]
+    fr = lay.frame
+    rows: list[dict] = []
+    arms = gh.arms_region(lay, gp, False)
+    a, b = lay.tg_band
+    body = geo.region(geo.rect(lay.tg_u[0], a, lay.tg_u[1], b))
+    chip = lambda reg: geo.regions(fr.polys_chip(reg)).merged()
+    where = lambda reg: [tuple(geo.centroid(q)) for q in fr.polys_chip(reg)][:5]
+    twisted = st.twisted or twisted_region(spec, st.outlines)
+    if twisted:
+        m = gp.twisted_margin or 0.0
+        tw = fr.reg_local(twisted)
+        inside = geo.sized(tw, -m) if m else tw
+        out = ((arms + body).merged() - inside).merged()
+        rows.append(_row("Hall bar etched out of the twisted region only", f"arms and channel ≥ {m:g} µm inside it",
+                         "inside" if out.is_empty() else f"{geo.area(out):.2f} µm² outside", "met" if out.is_empty() else "violated",
+                         where(out), rule_id="preset:gr.twisted_margin_um"))
+    else:
+        rows.append(_row("Hall bar etched out of the twisted region only", "inside the twisted region", "no twisted region", "unchecked"))
+    bg = fr.reg_local(bottom_gate_polys(spec, flow, key, st))
+    if not bg.is_empty():
+        zones = kdb.Region()
+        for s_ in lay.strips:
+            for end in s_.tips:
+                u, v = s_.tip_point(end)
+                sg = 1 if end == "top" else -1
+                zones.insert(geo.region(geo.rect(u - gp.strip_width / 2, min(v, v - sg * gp.contact_overlap), u + gp.strip_width / 2,
+                                                 max(v, v - sg * gp.contact_overlap))))
+        close = zones & geo.sized(bg, gp.beyond_bg - 0.001)
+        rows.append(_row("Contacted arm ends past the bottom gate (1D contacts)",
+                         f"last {gp.contact_overlap:g} µm of each arm ≥ {gp.beyond_bg:g} µm from it",
+                         "all clear" if close.is_empty() else f"{len(geo.to_polys(close))} too close", "met" if close.is_empty() else "violated",
+                         where(close), rule_id="rule:ebl.device_etch_beyond_bg_um"))
+        inset = (body - geo.sized(bg, -gp.tg_inside_bg + 0.001)).merged()
+        rows.append(_row("Top gate inside the bottom gate", f"≥ {gp.tg_inside_bg:g} µm from its edges", "inside" if inset.is_empty()
+                         else f"{geo.area(inset):.2f} µm² closer", "met" if inset.is_empty() else "warning", where(inset),
+                         rule_id="preset:gr.tg_inside_bg_um"))
+        gr_here = graphene_polys(spec, st)
+        if gr_here:                         # user, 2026-12-09: the graphene never touches the metal bottom gate
+            try:
+                from .autolayout_gr import bottom_hbn_uids
+                under = [q for u in bottom_hbn_uids(spec, config) for q in (st.outlines.get(u) or [])]
+            except Exception:               # noqa: BLE001 — a stack the graphene auto design does not take
+                under = []
+            touch = (geo.regions(gr_here).merged() & chip(bg)) - (geo.regions(under).merged() if under else kdb.Region())
+            touch = geo.sized(geo.sized(touch.merged(), -0.01), 0.01)
+            rows.append(_row("Graphene off the bare bottom gate", "the bottom hBN under the graphene wherever it is over the gate",
+                             "on the hBN" if touch.is_empty() else f"{geo.area(touch):.2f} µm² on the bare gate",
+                             "met" if touch.is_empty() else "violated", [geo.centroid(q) for q in geo.to_polys(touch)][:5]))
+    gaps = [(t.u - s_.u) - gp.strip_width for s_, t in zip(lay.strips, lay.strips[1:])]
+    spacing = geo.space_violations(arms, gp.spacing_min) if gp.spacing_min else []
+    target = geo.space_violations(arms, gp.spacing) if gp.spacing else []
+    rows.append(_row("Hall-bar arm spacing", f"≥ {gp.spacing_min:g} µm (ebl.arm_spacing_min_um), target {gp.spacing:g} µm",
+                     f"{min(gaps):.2f} µm at the ends" if gaps else "—", "violated" if spacing else ("warning" if target else "met"),
+                     (spacing or target)[:5], rule_id="rule:ebl.arm_spacing_min_um" if spacing else "rule:ebl.electrode_spacing_target_um"))
+    rows.append(_row("Metal top gate width", f"≥ {gp.tg_min_width:g} µm", f"{b - a:.2f} µm", "met" if b - a >= gp.tg_min_width - 1e-9 else "violated",
+                     rule_id="rule:ebl.metal_tg_width_min_um"))
+    if lay.lead:
+        gr = graphene_polys(spec, st) + [list(map(tuple, q)) for q in (twisted or [])]
+        lead = (gh.top_gate_region(lay, gp) - gh.kept_region(lay, gp)).merged()
+        if gr and gp.tg_exit_clearance is not None:
+            near = lead & geo.sized(fr.reg_local(gr), gp.tg_exit_clearance - 0.001)
+            rows.append(_row("Top-gate lead leaves the stack out of the graphene", f"≥ {gp.tg_exit_clearance:g} µm from every graphene flake",
+                             "clear" if near.is_empty() else f"{geo.area(near):.2f} µm² closer", "met" if near.is_empty() else "violated",
+                             where(near), rule_id="preset:gr.tg_exit_clearance_um"))
+        bare = lead & geo.sized(bg, gp.spacing) if not bg.is_empty() else kdb.Region()
+        rows.append(_row("Top-gate lead off the bare bottom gate", "where the stack is etched away, never over the gate",
+                         "clear" if bare.is_empty() else f"{geo.area(bare):.2f} µm² over it", "met" if bare.is_empty() else "violated",
+                         where(bare)))
+    if key == "board_etch":
+        etch = geo.regions(st.shapes.get("board_etch", [])).merged()
+        hit = (chip((arms + body).merged()) & etch)
+        rows.append(_row("Board etch keeps the whole Hall bar", "the arms and the channel in the kept window",
+                         "kept" if hit.is_empty() else f"{geo.area(hit):.2f} µm² etched", "met" if hit.is_empty() else "violated",
+                         [geo.centroid(q) for q in geo.to_polys(hit)][:5], rule_id="rule:stack.board_etch_keep_contains_device"))
+        flakes, _missing = flakes_on_chip(spec, st, key, config)
+        if flakes:
+            kept = chip(gh.kept_region(lay, gp))
+            left = (geo.regions(flakes).merged() - etch - kept).merged()
+            left = geo.sized(geo.sized(left, -0.05), 0.05)
+            rows.append(_row("Board etch clears every flake round the window", "nothing left outside the kept window",
+                             "all exposed" if left.is_empty() else f"{geo.area(left):.2f} µm² not exposed", "met" if left.is_empty() else "warning",
+                             [geo.centroid(q) for q in geo.to_polys(left)][:5]))
+    if key == "metal_top_gate":
+        tg = geo.regions(st.shapes.get("top_gate", [])).merged()
+        miss = (chip(body) - tg).merged()
+        rows.append(_row("Top gate over the whole channel", "the plan's band, source to drain", "covered" if miss.is_empty()
+                         else f"{geo.area(miss):.2f} µm² not covered", "met" if miss.is_empty() else "violated",
+                         [geo.centroid(q) for q in geo.to_polys(miss)][:5]))
+        rows += _gr_top_gate_rows(spec, flow, key, st, config, tg, bg, chip)
+    if key == "stack_etch":
+        etch = geo.regions(st.shapes.get("hallbar_etch", [])).merged()
+        hit = chip(gh.arms_region(lay, gp)) & etch
+        rows.append(_row("Hall-bar etch keeps the arms", "no exposure on an arm", "kept" if hit.is_empty() else f"{geo.area(hit):.2f} µm² exposed",
+                         "met" if hit.is_empty() else "violated", [geo.centroid(q) for q in geo.to_polys(hit)][:5]))
+        kept = chip(gh.kept_region(lay, gp) & gh.hallbar_square(lay, gp))
+        tgr = geo.regions([q for k in flow.order for q in (flow.steps[k].shapes.get("top_gate", []) if flow.steps.get(k) else [])]).merged()
+        if tgr.is_empty():
+            tgr = chip(gh.top_gate_region(lay, gp))
+        left = (kept - etch - chip(gh.arms_region(lay, gp)) - tgr).merged()
+        left = geo.sized(geo.sized(left, -0.02), 0.02)
+        rows.append(_row("No graphene left round the arms", "the kept window exposed but the arms and the top gate",
+                         "all exposed" if left.is_empty() else f"{geo.area(left):.2f} µm² left", "met" if left.is_empty() else "violated",
+                         [geo.centroid(q) for q in geo.to_polys(left)][:5]))
+    if key in ("contacts", "electrodes"):
+        polys = st.shapes.get("contacts") or [q for g in ELECTRODE_GROUPS for q in st.shapes.get(ELECTRODE_GROUPS[g][1], [])]
+        armc = [chip(gh.strip_region(s_, gp)) for s_ in lay.strips]
+        tgr = geo.regions([q for k in flow.order for q in (flow.steps[k].shapes.get("top_gate", []) if flow.steps.get(k) else [])]).merged()
+        bgr = geo.regions(bottom_gate_polys(spec, flow, key, st)).merged()
+        shorts = []
+        for q in geo.to_polys(geo.regions(polys).merged()):
+            r = geo.region(q)
+            n = sum(1 for x in armc if not (x & r).is_empty()) + (not (tgr & r).is_empty()) + (not (bgr & r).is_empty())
+            if n > 1:
+                shorts.append(geo.centroid(q))
+        rows.append(_row("Each contact on one arm end or one gate only", "no electrode joins two of them", "none joined" if not shorts
+                         else f"{len(shorts)} electrode(s) join two", "met" if not shorts else "violated", shorts[:5]))
+        n_ends = sum(len(s_.tips) for s_ in lay.strips)
+        routed = [r for r in st.routes if r.get("group") == "fingers" and r.get("routed_to_pad")]
+        rows.append(_row("Every arm end contacted", f"{n_ends} (source, drain, two per probe arm)", f"{len(routed)} routed",
+                         "met" if len(routed) >= n_ends else "warning"))
     return rows
 
 
@@ -2387,7 +3411,9 @@ def check(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> list[dic
         if k != key:
             for purpose, polys in pattern_shapes(flow, key, k).items():         # where they were found written, if found
                 others.setdefault(f"{purpose} ({STEPS[k].name if k in STEPS else k})", []).extend(polys)
-    issues = fg.check_pattern(gds_shapes(st.shapes), config, others)
+    metal = {p_: q for p_, q in gds_shapes(st.shapes).items() if p_ not in ETCH_PURPOSES}      # etch masks: their own rows
+    others = {k_: q for k_, q in others.items() if not any(k_.startswith(e + " ") for e in ETCH_PURPOSES)}
+    issues = fg.check_pattern(metal, config, others)
     if key == "hall_bars" and st.array:
         arr = fg.FingerArray.from_json(st.array)
         bg = next((l for l in spec.layers if l.function == "bottom_gate"), None)
@@ -2398,7 +3424,7 @@ def check(spec: DeviceSpec, flow: Flow, key: str, config: LabConfig) -> list[dic
             else:
                 issues.append({"severity": "warning", "code": "bg_not_under_gap", "where": [arr.center],
                                "message": f"{bg.label} does not cover the whole channel between the finger tips."})
-    if key in ("contact_gate", "electrodes"):
+    if key in ("contact_gate", "electrodes") or (gr_mode(flow) and key in ebl_steps.GR_STEPS):
         for row in rule_report(spec, flow, key, config):
             if row["status"] == "violated" and not (": width" in row["rule"] or ": spacing" in row["rule"]):   # (those are check_pattern's)
                 issues.append({"severity": "error", "code": "cg_rule", "where": row["where"], "rule": row.get("rule_id"),

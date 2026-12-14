@@ -32,6 +32,8 @@ class Stack3DView(QtWidgets.QWidget):
         self.pan = QtCore.QPointF(0.0, 0.0)          # screen offset of the stack (px)
         self._pan_from: QtCore.QPointF | None = None
         self.explode = 0.0
+        self.separate = "layers"            # what Separate moves apart: "layers" (each layer) or "parts" (scene3d.part_groups)
+        self._bounds: QtCore.QRectF | None = None   # what the last paint drew of the stack (for Export to image)
         self.z_scale = 1.0
         self.highlight: str | None = None
         self.hidden: set[str] = set()       # layers not drawn (they keep their place in height)
@@ -75,6 +77,12 @@ class Stack3DView(QtWidgets.QWidget):
 
     def set_explode(self, value: float) -> None:
         self.explode = value
+        self.update()
+
+    def set_separate(self, mode: str) -> None:
+        """Separate Layers (every layer apart) or Separate Parts (user, 2026-11-23: the parts apart — the device layers
+        with the metal they lie on, each metal part and the top gate on the layer under it)."""
+        self.separate = "parts" if mode == "parts" else "layers"
         self.update()
 
     def reset_view(self) -> None:
@@ -123,17 +131,51 @@ class Stack3DView(QtWidgets.QWidget):
         out = []
         n = len(self.slabs)
         base = (self.slabs[-1].z0 + self.slabs[-1].height) if self.slabs else 0.0
-        gap = (self.explode / 4.0) * 1.5 * base / max(n - 1, 1)     # at most 1.5 × the stack height in all
+        # the gaps fall between layers, or (Separate Parts) only where one part ends and the next begins
+        cuts = [0]
+        for i in range(1, n):
+            split = self.separate != "parts" or self.slabs[i].part != self.slabs[i - 1].part
+            cuts.append(cuts[-1] + (1 if split else 0))
+        gap = (self.explode / 4.0) * 1.5 * base / max(cuts[-1] if n else 1, 1)     # at most 1.5 × the stack height in all
         for i, s in enumerate(self.slabs):
-            z0 = s.z0 + i * gap
+            z0 = s.z0 + cuts[i] * gap
             out.append((z0, z0 + s.height))
         return out
 
     # ------------------------------------------------------------------ painting
     def paintEvent(self, event):  # noqa: N802 - Qt API
         p = QtGui.QPainter(self)
+        self._paint(p)
+        p.end()
+
+    def render_image(self, ratio: float = 2.0, margin: int = 16) -> QtGui.QImage | None:
+        """Structure › Export to image (user, 2026-11-23): the stack as the view shows it (turn, zoom, separation, layers
+        hidden left out) without the scale bar, the axes, the legend and the hint, cropped round the stack; ``ratio`` ×
+        the screen resolution."""
+        if not self.slabs or self.width() < 2 or self.height() < 2:
+            return None
+        img = QtGui.QImage(int(self.width() * ratio), int(self.height() * ratio), QtGui.QImage.Format.Format_ARGB32)
+        img.setDevicePixelRatio(ratio)
+        p = QtGui.QPainter(img)
+        hl, self.highlight = self.highlight, None
+        try:
+            self._paint(p, overlays=False)
+        finally:
+            self.highlight = hl
+            p.end()
+        b = self._bounds
+        if b is None or b.isEmpty():
+            return None
+        r = b.adjusted(-margin, -margin, margin, margin).intersected(QtCore.QRectF(0, 0, self.width(), self.height()))
+        crop = QtCore.QRect(int(r.left() * ratio), int(r.top() * ratio), int(r.width() * ratio), int(r.height() * ratio))
+        out = img.copy(crop)
+        out.setDevicePixelRatio(1.0)
+        return out
+
+    def _paint(self, p: QtGui.QPainter, overlays: bool = True) -> None:
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing, True)
         p.fillRect(self.rect(), QtGui.QColor(PALETTE["surface"]))
+        self._bounds = None
         if not self.slabs:
             p.setPen(QtGui.QColor(PALETTE["faint"]))
             f = p.font()
@@ -195,6 +237,9 @@ class Stack3DView(QtWidgets.QWidget):
                     p.setBrush(c)
                     p.drawPolygon(QtGui.QPolygonF(quad))
                 top = QtGui.QPolygonF([P(x, y, z0 if from_below else z1)[0] for x, y in pts])
+                for _, quad, _shade in faces:
+                    self._grow_bounds(QtGui.QPolygonF(quad).boundingRect())
+                self._grow_bounds(top.boundingRect())
                 c = QtGui.QColor(base)
                 c.setAlphaF(alpha)
                 pen = QtGui.QPen(QtGui.QColor(PALETTE["accent"] if hl else mix(slab.color, "#000000", 0.4)), 1.6 if hl else 0.7)
@@ -206,9 +251,13 @@ class Stack3DView(QtWidgets.QWidget):
                     p.setBrush(brush)
                     p.setPen(Qt.PenStyle.NoPen)
                     p.drawPolygon(top)
-        self._paint_scalebar(p, P, scale, heights)
-        self._paint_legend(p, legend_w)
-        self._paint_axes(p)
+        if overlays:
+            self._paint_scalebar(p, P, scale, heights)
+            self._paint_legend(p, legend_w)
+            self._paint_axes(p)
+
+    def _grow_bounds(self, r: QtCore.QRectF) -> None:
+        self._bounds = QtCore.QRectF(r) if self._bounds is None else self._bounds.united(r)
 
     @staticmethod
     def nice_length(target_um: float) -> float:

@@ -16,6 +16,9 @@ from .. import devices, ebl_flow as ef, geometry as geo, imaging, paths, templat
 from ..config import LabConfig, MissingItem, apply_answers
 from ..model import FUNCTIONS, DeviceSpec
 from ..scene3d import build_scene, layer_color
+
+#: Flake layout's etch borders (program choice): one colour per etch step.
+ETCH_COLORS = {"board_etch": "#e8590c", "stack_etch": "#7048e8"}
 from ..validation import category, structured_summary, validate_stage1
 from .canvas import Canvas
 from .flake_images import FlakeImagesPanel
@@ -27,7 +30,8 @@ from .stack_panel import StackPanel
 from .ebl_flow_panel import EBLFlowPanel
 from .style import (ASSET_DIR, THEME, Backdrop, Banner, Card, CheckBox, ComboBox, FramelessMainWindow, IconButton, PALETTE, Panel, Pill,
                     QtCore, QtGui, QtWidgets, SearchField, Slider, Splitter, TabWidget, ToolStrip, button, label, tool_strip_button)
-from .widgets import AngleControl, buttons_row, clickable_rows, confirm, coord_label, install_hand_cursors, modernize, open_file, prompt_text, row
+from .widgets import (AngleControl, buttons_row, clickable_rows, confirm, coord_label, install_hand_cursors, modernize, open_file,
+                      prompt_text, row, search_box)
 
 Qt = QtCore.Qt
 
@@ -43,6 +47,8 @@ class LibraryPanel(Panel):
         lay.setSpacing(6)
         lay.addWidget(label("Templates", "cardTitle"))
         self.tpl = clickable_rows(QtWidgets.QTreeWidget())
+        self.tpl_search = search_box(self.tpl, "Filter templates")
+        lay.addWidget(self.tpl_search)
         self.tpl.setHeaderHidden(True)
         self.tpl.setRootIsDecorated(False)
         self.tpl.itemDoubleClicked.connect(lambda *_: self.new_from_template())
@@ -79,6 +85,8 @@ class LibraryPanel(Panel):
             it.setToolTip(0, info.description)
         if self.tpl.topLevelItemCount():
             self.tpl.setCurrentItem(self.tpl.topLevelItem(0))
+        if hasattr(self, "tpl_search"):
+            self.tpl_search.apply()
         self.refresh_devices()
 
     def refresh_devices(self) -> None:
@@ -193,7 +201,6 @@ class LibraryPanel(Panel):
                     layer.image = devices.rewrite_paths(layer.image, a, b)
             app.spec.stage2 = devices.rewrite_paths(app.spec.stage2, a, b)
             app.spec_path = new_path
-            app.stage2_panel.inputs.images = devices.rewrite_paths(app.stage2_panel.inputs.images, a, b)
             app.layer_images.clear()
             app.refresh_all()
             app.dirty = dirty
@@ -325,7 +332,6 @@ class MainWindow(FramelessMainWindow):
         self.pattern_panel = PatternPanel(self)
         self.check_panel = CheckPanel(self)
         self.ebl_flow = EBLFlowPanel(self)
-        self.stage2_panel = self.ebl_flow.classic           # the classic graphene Hall-bar step
         self.tabs.addTab(self.stack_panel, "Stack")
         self.tabs.addTab(self.flake_panel, "Flake images")
         self.tabs.addTab(self.pattern_panel, "Pattern")
@@ -360,17 +366,41 @@ class MainWindow(FramelessMainWindow):
         page = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(page)
         lay.setContentsMargins(0, 6, 0, 0)
+        # (user, 2026-12-10) the bar holds, left to right: Before / After Etch, Separate Layers / Parts, the separation slider,
+        # Export — no device name, no "Show all layers" (a legend swatch hides / shows a layer). ``title_label`` stays, off
+        # screen, as the record of what the 3D view shows (its tooltip says where the shapes come from).
         top = QtWidgets.QHBoxLayout()
         self.title_label = label("No device", "itemTitle")
-        top.addWidget(self.title_label)
-        top.addStretch(1)
-        top.addWidget(button("Show all layers", lambda: self.view3d.set_hidden(set()), None,
-                             "Show every layer again (click a swatch in the legend to hide or show one)"))
-        top.addWidget(label("Separate Layers", "muted"))
+        self.title_label.setParent(page)
+        self.title_label.hide()
+        self.etch_mode = ComboBox()                      # the stack before / after its etches (user, 2026-12-10)
+        self.etch_mode.addItem("Before Etch", "before")
+        self.etch_mode.addItem("After Etch", "after")
+        self.etch_mode.setToolTip("Before: every flake whole, as stacked. After: what the device's etches (board etch, Hall-bar "
+                                  "etch) leave of each flake on the chip at that step — Stage 2's etch patterns, else the auto "
+                                  "design's plan; metal written before an etch protects the flakes under it.")
+        self.etch_mode.setMinimumWidth(130)
+        self.etch_mode.activated.connect(lambda _i: self.refresh_structure())
+        self.etch_mode.setVisible(False)
+        top.addWidget(self.etch_mode)
+        self.separate_mode = ComboBox()                  # Separate Layers / Separate Parts (user, 2026-11-23)
+        self.separate_mode.addItem("Separate Layers", "layers")
+        self.separate_mode.addItem("Separate Parts", "parts")
+        self.separate_mode.setToolTip("Layers: every layer moves apart. Parts: the device layers stay together on the metal "
+                                      "they lie on, each metal part and the top gate stay on the layer under them.")
+        self.separate_mode.setMinimumWidth(160)
+        self.separate_mode.activated.connect(lambda _i: self.view3d.set_separate(self.separate_mode.currentData()))
+        top.addWidget(self.separate_mode)
         self.explode = Slider(0, 100, 0)
-        self.explode.setFixedWidth(140)
+        self.explode.setMinimumWidth(120)
+        self.explode.setMaximumWidth(320)
+        self.explode.setToolTip("How far the layers (or parts) move apart")
         self.explode.valueChanged.connect(lambda v: self.view3d.set_explode(v / 25.0))
-        top.addWidget(self.explode)
+        top.addWidget(self.explode, 1)
+        top.addStretch(0)
+        top.addWidget(button("Export to image…", self.export_structure_image, None,
+                             "The 3D view as shown (layers shown, separation, turn) as a JPG, without the scale bar, axes and "
+                             "legend", "export"))
         lay.addLayout(top)
         split = Splitter(Qt.Orientation.Vertical, gap=6)
         self.view3d = Stack3DView()
@@ -459,6 +489,14 @@ class MainWindow(FramelessMainWindow):
                                      "— before that, the metal parts the auto design planned (dashed). Not editable here.")
         self.layout_metal.toggled.connect(lambda _on: self.refresh_layout_canvas())
         turn.addWidget(self.layout_metal)
+        self.layout_etch = CheckBox("Show etch borders")
+        self.layout_etch.setChecked(True)
+        self.layout_etch.setToolTip("The device's etches over the flakes (user, 2026-12-10): board etch orange, Hall-bar etch "
+                                    "violet — the shaded side is etched away. Stage 2's etch patterns, else the auto design's "
+                                    "plan (dashed). Not editable here.")
+        self.layout_etch.toggled.connect(lambda _on: self.refresh_layout_canvas())
+        self.layout_etch.setVisible(False)
+        turn.addWidget(self.layout_etch)
         turn.addStretch(1)
         turn.addWidget(button("Export to image…", self.export_layout_image, None,
                               "Save what the Flake layout canvas shows as a JPG image (the device's folder by default)"))
@@ -552,10 +590,6 @@ class MainWindow(FramelessMainWindow):
         self.spec_path = None if why == "new" else self.spec_path
         self.layer_images = {}
         self.dirty = why == "new"
-        self.stage2_panel.design = None
-        self.stage2_panel.report = None
-        if why == "new":
-            self.stage2_panel.inputs.outlines.clear()
         self.refresh_all()
         self._twist_on_open()
         self.check_panel.run()
@@ -572,9 +606,6 @@ class MainWindow(FramelessMainWindow):
             return
         self.spec, self.spec_path, self.dirty = spec, path, False
         self.layer_images = {}
-        from ..stage2 import StepInputs
-        self.stage2_panel.inputs = StepInputs(purposes=[])
-        self.stage2_panel.design = self.stage2_panel.report = None
         self.refresh_all()
         if self._twist_on_open():
             self.dirty = True
@@ -601,12 +632,8 @@ class MainWindow(FramelessMainWindow):
 
     def close_device(self) -> None:
         """Nothing open (after the open device was deleted from the library)."""
-        from ..stage2 import StepInputs
         self.spec, self.spec_path, self.dirty = None, None, False
         self.layer_images = {}
-        self.stage2_panel.inputs = StepInputs(purposes=[])
-        self.stage2_panel.images = {}
-        self.stage2_panel.design = self.stage2_panel.report = None
         self.refresh_all()
         self.check_panel.report = None
         self.reset_history()
@@ -684,7 +711,6 @@ class MainWindow(FramelessMainWindow):
         """Refresh everything after Configure changed the spec."""
         self.spec_changed("layers")
         self.pattern_panel.refresh()
-        self.stage2_panel.build()
         self.check_panel.run()
         self.status(f"Configure: {len(result.changes)} values generated · {result.report.summary() if result.report else ''}")
 
@@ -709,8 +735,12 @@ class MainWindow(FramelessMainWindow):
         PresetsDialog(self.config, self).exec()
         self.config.load()
 
-    def rules(self) -> None:
-        RulesDialog(self.config, self).exec()
+    def rules(self, key: str | None = None) -> None:
+        """The Rules window; ``key`` (an error's rule link) opens it on that rule / preset / GDS layer."""
+        dlg = RulesDialog(self.config, self)
+        if key:
+            dlg.show_rule(key)
+        dlg.exec()
         self.config.load()
         self._update_rules_badge()
         self.spec_changed("rules")
@@ -726,7 +756,6 @@ class MainWindow(FramelessMainWindow):
         self.flake_panel.refresh()
         self.stack_panel.refresh()
         self.pattern_panel.refresh()
-        self.stage2_panel.build()
         self.ebl_flow.load_from_spec()
         self.ebl_flow.build()
         self.refresh_structure()
@@ -813,7 +842,6 @@ class MainWindow(FramelessMainWindow):
             self.titlebar.set_title(self.window_title())
         if what in ("name", "family", "contact_scheme", "rules"):
             self.pattern_panel.refresh()
-            self.stage2_panel.build()
         if what in ("layers", "order", "material", "function"):
             self.stack_panel.refresh(self.stack_panel.current)
             self.pattern_panel.refresh()
@@ -874,7 +902,13 @@ class MainWindow(FramelessMainWindow):
             self.spec_tree.clear()
             return
         # once Stage 2 knows where the flakes are on the chip (and has drawn patterns), the 3D stack shows them there
-        chip = ef.structure_footprints(spec, self.ebl_flow.flow) if getattr(self, "ebl_flow", None) is not None else None
+        flow = self.ebl_flow.flow if getattr(self, "ebl_flow", None) is not None else None
+        etch = flow is not None and any(k in ef.ETCH_STEPS for k in flow.order)
+        mode = getattr(self, "etch_mode", None)
+        if mode is not None:
+            mode.setVisible(etch)
+        after = etch and mode is not None and mode.currentData() == "after"
+        chip = ef.structure_footprints(spec, flow, etched=after, config=self.config) if flow is not None else None
         tag = ("  ·  with Stage 2" if chip[1].startswith("On the chip") or "patterns:" in chip[1] else "  ·  with the auto design") if chip else ""
         self.title_label.setText(f"{spec.name}  ·  {spec.family.replace('_', ' ')}" + tag)
         self.title_label.setToolTip(chip[1] if chip else "")
@@ -949,6 +983,15 @@ class MainWindow(FramelessMainWindow):
                 if uid not in hidden and layer is not None:
                     c.add_overlay_polys(polys, layer_color(layer, self.config), 0.45, z=95 + self.spec.layers.index(layer), width=0.8,
                                         dash=sources.get(uid) == "plan")
+        flow = self.ebl_flow.flow if getattr(self, "ebl_flow", None) is not None else None
+        etch = flow is not None and any(k in ef.ETCH_STEPS for k in flow.order)
+        if getattr(self, "layout_etch", None) is not None:
+            self.layout_etch.setVisible(etch)
+            if etch and self.layout_etch.isChecked():   # the etch borders (user, 2026-12-10), under the flakes' lines
+                for i, e in enumerate(ef.etch_patterns(self.spec, flow, view if "frame" in view else None,
+                                                       self.config)):
+                    c.add_overlay_polys(e["mask"], ETCH_COLORS.get(e["step"], "#c2255c"), 0.12, z=98 + 0.1 * i, width=1.6,
+                                        dash=e["source"] == "plan")
         for z, layer in enumerate(self.spec.layers):
             if layer.uid in hidden:
                 continue
@@ -976,6 +1019,30 @@ class MainWindow(FramelessMainWindow):
         if path is None:
             return None
         return self.save_layout_image(path)
+
+    def export_structure_image(self) -> Path | None:
+        """Structure › Export to image… (user, 2026-11-23): the 3D view as a JPG (the device's folder by default)."""
+        if self.spec is None:
+            return None
+        from .save_gds import ask_save_path
+        name = f"{paths.safe_name(self.spec.name)}_structure.jpg"
+        path = ask_save_path(self, self.device_dir(), name, "Export to image", ".jpg", "image", "image_dir")
+        if path is None:
+            return None
+        return self.save_structure_image(path)
+
+    def save_structure_image(self, path: Path) -> Path | None:
+        img = self.view3d.render_image()
+        if img is None:
+            self.warn("Export to image", "Nothing to export: the 3D view shows no layer.")
+            return None
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not img.save(str(path), "JPG", 95):
+            self.warn("Export to image", f"Could not write {path}.")
+            return None
+        self.status(f"Structure view saved to {path}")
+        return path
 
     def save_layout_image(self, path: Path) -> Path | None:
         c = self.layout_canvas
@@ -1206,8 +1273,11 @@ class MainWindow(FramelessMainWindow):
     def status(self, text: str) -> None:
         self.statusBar().showMessage(text, 12000)
 
-    def warn(self, title: str, text: str) -> None:
-        QtWidgets.QMessageBox.warning(self, title, text)
+    def warn(self, title: str, text: str, rules=()) -> None:
+        """A warning; every lab value it is about (``rules`` + rule ids / preset keys named in ``text``) gets a "Rule ›"
+        button that opens the Rules window on it (user, 2026-11-22)."""
+        from .widgets import warn_with_rules
+        warn_with_rules(self, self.config, title, text, rules)
 
     def closeEvent(self, e):  # noqa: N802 - Qt API
         if self.dirty and self.spec is not None:

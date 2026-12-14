@@ -1,0 +1,99 @@
+UStack — papers and documents cited or checked
+==============================================
+Compiled 2026-11-30 from the sources named in the code, the templates and the docs
+(tools/make_builtin_templates.py, ustack/data/templates/*.json, config/rules.json,
+ustack/optics.py, ustack/alignment.py, docs/device_structures.md).
+
+Where each one is used is given under it. Literature numbers are never stored as lab
+values: in the templates they are suggestions (suggested_source), in config/rules.json
+status "literature".
+
+
+1. DEVICE STRUCTURES (built-in templates, read from the arXiv Methods on 2026-11-16)
+------------------------------------------------------------------------------------
+
+Xu TMD template (xu_tmd)
+  [1] H. Park et al., arXiv:2406.09591 (2024), Methods + Extended Data Fig. 2.
+      https://arxiv.org/abs/2406.09591
+      Used for: layer order, Pt 8 nm Hall-bar contacts and contact gates, Cr/Au 5/70 nm
+      leads, process order (pre-patterned contacts on the BG stack, contact gates + leads).
+  [2] H. Park et al., Nature 622, 74 (2023), arXiv:2308.02657, Methods.
+      https://arxiv.org/abs/2308.02657
+      Used for: the same device structure / process (cross-check).
+
+Mak / Shan TMD template (mak_tmd)
+  [3] Y. Xia et al., Nature 637, 833 (2025), arXiv:2405.14784, Methods + Extended Data Fig. 1.
+      https://arxiv.org/abs/2405.14784
+      Used for: release at 200 C, Ti/Pd 5/40 nm contact gates, rule mak.tg_smaller_than_bg
+      (config/rules.json, status literature).
+  [4] Y. Xia et al., arXiv:2508.02662 (2025), Methods + Extended Data Fig. 1.
+      https://arxiv.org/abs/2508.02662
+      Used for: bottom hBN 12.0 nm, top hBN 3.4 nm, Ti/Pt 5/25 nm electrodes,
+      Ti/Pd 5/35 nm contact gates, Hall-bar L ~ 1.6 um, channel W ~ 1.3 um.
+  [5] K. Kang et al., arXiv:2501.02525 (2025) (as in the lab's tTMD deck).
+      https://arxiv.org/abs/2501.02525
+      Used for: release at 180 C for MoTe2 (template process note only).
+
+Graphene template (xia_graphene)
+  [6] L.-Q. Xia et al., arXiv:2310.12204 (helical trilayer graphene), Methods A.
+      https://arxiv.org/abs/2310.12204
+      Used for: 285 nm SiO2/Si, BG stack anneal 350 C 12 h, metal top gate 25-65 nm Au on
+      2-5 nm Cr/Ti, 1D contacts 63-75 nm Au on 2-5 nm Cr, process order.
+
+Rhombohedral graphene template (ju_rhombohedral)
+  [7] Z. Lu et al., Nature 626, 759 (2024), arXiv:2309.17436 (main text).
+      https://arxiv.org/abs/2309.17436
+      Used for: pentalayer device, top-hBN moire alignment ~0.77 deg (period ~11.5 nm).
+  [8] T. Han et al., arXiv:2305.03151 (pentalayer rhombohedral graphene), Methods
+      ("Han 2024" in the template notes).
+      https://arxiv.org/abs/2305.03151
+      Used for: bottom hBN edges misaligned to avoid a moire, AFM cutting, NiCr top layer.
+  [9] T. Han et al., arXiv:2408.15233 (chiral superconductivity, rhombohedral graphene),
+      Methods ("Han 2025" in the template notes).
+      https://arxiv.org/abs/2408.15233
+      Used for: stack top hBN / graphite / middle hBN / ..., fs-laser cutting,
+      "Cr-Au for electrical connections".
+
+
+2. OPTICAL CONSTANTS (flake thickness from colour, ustack/optics.py)
+--------------------------------------------------------------------
+The code names these by author and year; the full references below were added for
+this list.
+
+  [10] I. H. Malitson, "Interspecimen comparison of the refractive index of fused silica",
+       J. Opt. Soc. Am. 55, 1205 (1965).
+       Used for: SiO2 refractive index (Sellmeier).
+  [11] M. A. Green, "Self-consistent optical parameters of intrinsic silicon at 300 K
+       including temperature coefficients", Sol. Energy Mater. Sol. Cells 92, 1305 (2008).
+       Used for: Si refractive index (tabulated n, k).
+  [12] S.-Y. Lee, T.-Y. Jeong, S. Jung, K.-J. Yee, "Refractive index dispersion of hexagonal
+       boron nitride in the visible and near-infrared", Phys. Status Solidi B 256, 1800417 (2019).
+       Used for: hBN in-plane index, Sellmeier n^2 = 1 + 3.263 L^2 / (L^2 - 164.4^2).
+  [13] P. Blake et al., "Making graphene visible", Appl. Phys. Lett. 91, 063124 (2007).
+       Used for: graphite / graphene index n = 2.6 + 1.3i, 0.335 nm per layer.
+
+
+3. METHODS (algorithms named in the code)
+-----------------------------------------
+  [14] S. Umeyama, "Least-squares estimation of transformation parameters between two
+       point patterns", IEEE Trans. Pattern Anal. Mach. Intell. 13, 376 (1991).
+       Used for: similarity fit of image points to chip points (ustack/alignment.py,
+       fit_similarity). Named as the method; not a source of any value.
+
+
+4. THE LAB'S OWN DOCUMENTS AND DATA (not papers; the source of the lab rules)
+------------------------------------------------------------------------------
+  [L1] "Design - Autocad DRC.docx" (section "Liqiao") — 13 rules in config/rules.json
+       (contact width / spacing, contact-to-graphite distance, etc.), status pending.
+  [L2] Fab Manual by Sihong ("Graphene Devices - New", Nov 2025) — 10 rules / defaults in
+       config/rules.json (metal stacks Ti/Au 5/30, Cr/Au 5/~60, etch recipes), status pending.
+  [L3] tTMD_device_geometry.pptx (the lab's tTMD deck; slides 3-6, 10-11, 24) — Xu and Mak
+       structures.
+  [L4] WSe2 device structure.pptx — the lab's WSe2 structure slide.
+  [L5] "WSe2 device training/" (tWSe2 batch 1): Layer OM images, dated OM folders and the
+       tWSe2-1 KLayout session — used to tune the flake tracer, the registration, the
+       bubble / crack classifier, the colour (thickness) model, and to measure the finger,
+       contact-gate and electrode presets (docs/wse2_design_report.md).
+  [L6] 20261102Sihong6PatternSubstrate.gds — the 6-pattern bond-pad substrate.
+  [L7] Values stated by the user in requests (config/rules.json source "User request
+       2026-11-16" and the decisions recorded in AGENTS.md).

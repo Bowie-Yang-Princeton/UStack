@@ -1,7 +1,15 @@
 # AGENTS.md — handoff for AI agents working on UStack
 
 Read this first. It tells you what UStack is, how it is put together, the rules you must keep,
-what is done, what is not, and what the lab still has to supply. Last updated 2026-11-22 (v0.5:
+what is done, what is not, and what the lab still has to supply. Last updated 2026-12-10 (graphene auto design: only the longest Hall bar (longer layouts with less misalignment margin replace the shorter ones), progress ≤ 100 %; etch borders in Flake layout, Structure before / after etch, its bar tidied; shapes with holes drawn without cut lines; stranded flakes moved onto the chip; bond-pad switch moves the chip data, auto design off-gate message, copyable text, auto design window wraps; graphene twisted region from the LUT image; Draw bottom gate without images; MATTG bond-pad preset; 2026-12-09: graphene top hBN covers the top gate and its lead's exit, not all the graphene; metal gates parallel; graphene layer counts and the
+cut pieces of one monolayer found in the lab's labelled photos — folds / thicker graphite left out of the borders and of the
+twisted region —, hBN reach round the twisted region learned; 2026-12-08: Flake layout › Auto design for
+graphene with metal gates, checked against the lab's MATTG2.pptx flake layouts; 2026-12-07: graphene with metal gates and a
+1D Hall bar learned from the lab's MATTG batch 2 drawings: bottom gate, board etch, top gate, Hall-bar etch, contacts generated;
+router joints without slivers; 2026-11-30: top-gate cover requirement
+ignorable, ignore section fixed; 2026-11-25: Choose template, thickness checked
+against the layer's own material, colour model refitted with the lab's NA, ignored rules dropped; 2026-11-24: thickness from colour,
+stray-flake materials, bond-pad lead check, rules ignored per auto-design session, fingers bent round bubbles; v0.5:
 Stage 2 rebuilt as a workflow of EBL steps on a saved bond-pad preset, finger-array pattern (Hall bars,
 contact-gate comb, gate contacts, electrodes) fitted to the twisted region, multi-magnification
 alignment and flake location (`registration`), merged GDS export, measure tool; v0.4:
@@ -22,8 +30,9 @@ heterostructure device and its e-beam lithography (EBL) patterns:
   EBL steps — Hall bars (the lab's finger array), contact gate, electrodes to the bond pads (with the
   top / bottom gate electrodes, since 2026-11-19) — each with its own card: images at 5x–100x, alignment to the bond pads, flakes
   located in the images, Generate (editable shapes on the EBL canvas), Check, Export GDS; plus Merge
-  & Export (chosen steps + bond pads in one GDS). The v0.1–v0.4 graphene Hall-bar step (board etch,
-  Hall-bar etch, 1D contacts, metal TG, …) stays as the "Classic Hall bar" entry (`stage2_panel`).
+  & Export (chosen steps + bond pads in one GDS). Since 2026-11-23 a device shows only its own EBL steps
+  (`ebl_steps.py`, from its template); the v0.1–v0.4 "Classic Hall bar" UI (`ui/stage2_panel.py`) was removed
+  (its core `stage2.py` stays: `assign_tips`, tests).
 
 Patterns: the parameterised Hall bar (classic step) and the finger array (`fingers.py`).
 
@@ -43,6 +52,12 @@ Patterns: the parameterised Hall bar (classic step) and the finger array (`finge
    `config/presets.json` — Configure's design relations (status `program` until the lab edits them)
    and the microscope field of view.
 5. UI style follows the AFM data viewer (UAnalysis).
+6. **Error messages say what is actually wrong** (user, 2026-11-22), in plain words a researcher can act on: which flake /
+   pattern, what it must do, the sizes involved, and what would fix it — not the search's internal condition (e.g. not
+   "cannot cover the twisted region by 2 µm" but "the top gate is 6.7 µm wide and the twisted region 8.9 µm across: it
+   cannot cover it even with no margin; a ~13 µm wide flake is needed"). Say a repeated failure once (the binding case),
+   not once per retry. **Name every lab value behind it by its id** (`stack.alignment_shift_um`, `cg.hbn_margin_um`,
+   `layer:electrodes`, or set `Issue.rule` / an issue dict's `"rule"`): that is what gives the message its "Rule ›" link.
 
 Values in `config/` were **seeded from the user's attached documents** (Fab Manual by Sihong;
 "Design – Autocad DRC.docx") with status `pending` and the exact quote as `source`, by the user's
@@ -278,7 +293,8 @@ User decisions (v0.5, 2026-11-17):
   The open device is never touched. Save overwrites the template (revised 2026-11-21, user; `templates.update_template`, id
   kept, no name asked): a lab template's own file; a built-in's edit is written to `library/templates/<built-in id>.json`,
   which takes the built-in's place in `list_templates` (`TemplateInfo.overrides`, list label "· edited") and in
-  `load_template(id)`; the shipped file (tools/make_builtin_templates.py) is never changed; right-click › **Restore built-in…**
+  `load_template(id)`; the shipped file (tools/make_builtin_templates.py) is never changed; **Save template** saves and
+  closes the window (`save_and_close`, user 2026-11-22); right-click › **Restore built-in…**
   deletes the edit. (New device › Edit Template never changes the template.) Closing with changes asks to save. **New device** has three tabs: from a template, from scratch, **from
   description** (`dialogs.DescribePage`, the assistant; `AssistantDialog` is kept, unused, for later — the user's wish).
 
@@ -627,6 +643,18 @@ User decisions (v0.5, 2026-11-17):
   left column scrolls. `_cover_problems`' top-gate check also keeps off the finger landings. On Device 2026-11-16's
   Stage 2 data (scratch config): with shift 2 µm the run stops at once — the lab's own top gate and middle hBN on that chip
   do not meet the configured margins either (Xu 1 µm + shift); synthetic partly made sample: `test_auto_design_on_a_partly_made_sample`.
+- (2026-11-22, user) **Every flake fixed → a preliminary design** (auto design, all unticked / on the chip): no "free at
+  least one flake" error any more; nothing moves, the run gives the Hall-bar fingers, the contact gate and the gate-contact
+  places on the flakes as they are (note "Every flake fixed: nothing moved …"). Rule problems of the fixed flakes never stop
+  it: at the last misalignment level `_cover_problems` blockers are ignored (already in the notes) and `_later_stages(...,
+  keep_failed=True)` keeps a stage's failed states as "Problem (fixed flakes): …" notes; no fingers → no contact gate
+  (`_stage_mbn`). Only a device overlap holding no finger pair is refused. Electrodes are still routed by Stage 2's Generate.
+  (Later, user: "as long as no Hall-bar / contact-gate rule is violated, a temporary design whatever the other errors")
+  A pair count asked (or Stage 2's) that the fixed device layers cannot hold no longer stops it: as many as they hold, noted;
+  the top-gate / middle-hBN cover problems are said once (at the margin used, not once per margin tried); `_later_stages`
+  no longer crashes when every stage is widened (raises its message). Only Hall-bar / contact-gate failures limit the design:
+  no finger pair on the device layers → refused; fingers that do not fit on the fixed bottom hBN → none, said; a contact gate
+  that does not fit on the fixed middle hBN → none, said.
 - (2026-11-22, user) Device 2026-11-21 with its twist changed to 4°: 10 pairs, gates 177° apart, both contact-gate leads
   away from the top gate, the top hBN off their ends, every finger gated, ~50 s.
 - (2026-11-22, user) **Flakes kept on the bottom hBN if possible** (auto design; metal over a flake stepping down off it can
@@ -685,10 +713,441 @@ User decisions (v0.5, 2026-11-17):
   the misalignment (0 µm). Results (lab config): saved 2026-11-21 flakes, 2026-11-16 flakes and six scrambles — all 2/2
   leads, 53–62 µm² of bar exposed beyond the top hBN, middle and top hBN fully on the bottom hBN, top-hBN axis no longer
   following the middle hBN's, gates 175–180°, no comb over bare bottom gate; misalignment 1 µm (one 0 µm), 28–40 s (one 69 s).
+- (2026-11-22, user) **Bond pads: multi-pattern files, a default, a device's own file**. `BondPads.region` (JSON "region"):
+  only the shapes inside it are used (one pattern of a substrate with several). `bondpads.find_patterns(gds, landing)`: one
+  site per small square on the landing layer, region = the smallest larger square around it (its frame), else half-way to
+  the next site; `save_patterns(name, gds, layers, patterns)` writes one preset per pattern (GDS copied once,
+  `library/bondpads/<name>/pattern_k.json`). The user's `library/bondpads/20261102Sihong6PatternSubstrate.gds` (6 patterns at
+  (0, ±3500) and (±7000, ±3500) µm, each 96 pad shapes / 48 lead tips; layers taken as the lab's tWSe2 chip: 1 landing, 3
+  markers, 4 pads — confirm) is saved as "Sihong 6-pattern substrate · pattern 1–6". Default preset:
+  `library/bondpads/default.json` (`default_name`, `set_default`, `default_preset`); new devices start with it. A device's
+  own bond pads: `save_for_device(device_dir, …)` copies the GDS into `<device>/bondpads/` with `bondpads.json`;
+  `Flow.bondpads_file` (saved) points to it and `ebl_flow.bondpads_for` / the panel use it over the preset (paths follow a
+  rename via `devices.rewrite_paths`). Stage 2 › Bond Pads: the presets ("· default", "(built in)") + "This device: …",
+  **Upload bond pads…** (layers pre-guessed 1/3/4, the pattern chosen when the file has several, "Also save as a lab
+  preset" / "… every pattern"; `save_bondpad_preset(path, answers)` for scripts), **Set as default**.
+  (2026-11-22, later) Buttons: **Set as default** (blue, first) · Upload bond pads…, then **Download pattern…**
+  (`bondpads.export_gds`: the chosen preset's shapes on their own layers — only its pattern's for a multi-pattern file —
+  saved where `save_gds.ask_save_path` says, the device's folder by default; `download_bondpads(path)` for scripts). "Show
+  on canvas" removed (the pads are always drawn). The built-in tWSe2 batch 1 chip (a copy in `ustack/data/bondpads/`, it
+  never read the training folder) also has a lab copy, `library/bondpads/tWSe2_batch1_chip/`; a lab preset with a
+  built-in's name takes its place in `list_presets`.
+- (2026-11-22, user) **Search boxes on the long lists**: `widgets.search_box(view, placeholder)` / `filter_rows` (any cell or
+  tooltip, case ignored; `box.apply()` after a refill) — Library › Templates (`tpl_search`), Preset dimensions, and the Rules
+  window (one box filtering the tab shown: rules, GDS layers, materials, presets). Devices keeps its own filter.
+- (2026-11-22, user) **Trace flake › Cut** (scissors tool, `Canvas` tool "cut" → `cutDrawn`): one image holding several
+  flakes (e.g. both WSe2 halves of a tear-and-stack twisted device, uploaded on either WSe2 layer) — click a line across the
+  traced border (double-click / Enter ends; ends inside the border are carried on through: `geometry.split_polygon`, a 2 nm
+  gap); `CutDialog` gives each piece (coloured in the trace window, largest first) a layer: this flake, then same-material
+  flakes nearest in the stack (`cut_targets`, default piece 1 → this flake, piece 2 → the other WSe2), or "Not used"; one
+  piece per layer; replacing a border asks. `FlakeImagesPanel.distribute`: each target gets a copy of the image record as cut
+  (same file, scale, turn, reference angle; `layer_images` shared) and its piece as border, how = "cut" (`trace["from"]` =
+  the source; in `HAND_MADE`, so Trace all keeps it), re-centred on the design origin by the piece's area centroid unless
+  the image was placed; then each moves / turns on its own (the twist turns the upper one). The trace window draws the other
+  pieces cut from the same picture dashed, mapped into its image frame (`TraceDialog._siblings`).
+- (2026-11-22, user) **Every error links to its rule**: `LabConfig.rule_refs(text, extra)` = the lab values a message is
+  about (explicit keys — `Issue.rule`, an issue's `"rule"`, a check row's `rule_id` — plus every rule id / preset key /
+  `layer:<purpose>` / `material:<id>` named in the text; `ref_key` resolves one). `RulesDialog.show_rule(key)` opens on it
+  (tab, filter cleared, row selected and centred); `MainWindow.rules(key)`; `widgets.open_rule(parent, config, key)` (through
+  the main window when there is one, so the device is checked again). Shown as "Rule › <id>" / "Preset › …" / "GDS layer ›
+  …" links: `widgets.RuleLinks` (a row under a message: auto design window's state and detail — every text set on them,
+  `_link_label` —, the red-circle pop-up, the Configure problems cards, the Check window's "Lab value" column),
+  `widgets.RuleLinkDelegate` (a line under each error / warning / missing row of every `IssueList(config)`: Stage 1
+  Validation, Stage 2 step cards, the classic step's DRC), and `widgets.warn_with_rules` (`MainWindow.warn(title, text,
+  rules=())`: a button per rule in the warning box). Notes get no links.
+- (2026-11-22, user: Device 2026-11-22_test_1 said "Graphite top gate cannot cover the twisted region by 2 µm … by 1 µm … by
+  0 µm") **Auto design messages reworded**: `_tg_cover_reason` says which case holds — too small for the twisted region even
+  with no margin (both sizes along their long sides, `_size` = smallest enclosing rectangle; "it is 6.7 µm wide and the
+  twisted region is 8.9 µm across"; the width needed with the lab's full misalignment, `Values.full_shift`), covers it only
+  with less than the misalignment margin, or covers it but not off the finger-electrode landings (by
+  `ebl.contact_to_graphite_gate_min_um` + misalignment); "where it is fixed" for a fixed flake. The middle-hBN message says
+  the same way what it must hold and both sizes. "No layout" gives the reason at the smallest margin tried, once, then the
+  margins tried. On that device: its top gate is a 99 × 6.7 µm strip, every overlap of the WSe2 halves holding 8–9 pairs is
+  ≥ 8.2 µm across.
+- (2026-11-23, user) **A device's own EBL steps** (`ustack/ebl_steps.py`, Qt-free): `STEPS` = every kind — `metal_bottom_gate`,
+  `hall_bars` (finger array), `contact_gate`, `stack_etch` (no layer of its own), `metal_top_gate`, `contacts` (graphene Hall-bar
+  contacts), `split_gate`, `electrodes`; only `GENERATED` (hall_bars, contact_gate, electrodes) have a generator — the others
+  have the same card (images, alignment, flakes, bubbles, Draw …, Check, Export GDS), Generate greyed out and `ef.generate`
+  refuses with a message (patterns drawn by hand until the lab's graphene designs are learned). `DeviceSpec.ebl_steps` (saved;
+  None = `default_steps`): built-in templates carry theirs (`tools/make_builtin_templates.py` sets it); `new_device_from` /
+  `build_from_scratch` fill it. `default_steps`: one step per metal part at its place in the stack (a hall_bar_contacts metal
+  below the device = finger array, above = `contacts`), the etch after the last flake for edge_1d / top_2d contacts (not with a
+  finger array), electrodes last with fingers. Xu → hall_bars, contact_gate, electrodes; Xia graphene → stack_etch,
+  metal_top_gate, contacts (+ metal_bottom_gate first with a metal BG: the user's example). `Flow.order` = the device's steps
+  (`Flow.of` from `steps_of`; an old device without `ebl_steps` keeps its saved order); `Flow.store` writes `spec.ebl_steps`;
+  `Flow.set_steps` (a dropped step keeps its data). `present_layers` for a step without its own layer = every layer but the
+  later steps' metal (`later_functions`). `unassigned_metal`: metal parts no step writes — a warning in Stage 2 and the editor.
+  Editing: `ui/ebl_steps_editor.EBLStepsEditor` (↑ ↓, drop, Add step after the selected one, From the stack) in the template
+  editor (Library › Edit template and New device › Edit Template — both write the copy's `ebl_steps`) and Stage 2 › **Edit
+  steps…** (`EBLStepsDialog`, `EBLFlowPanel.edit_steps(steps=None)`). New purposes: bottom_gate, hallbar_etch, top_gate,
+  contacts, split_gates (GDS layers asked on export as before).
+- (2026-11-23, user) **Structure › Export to image…** (`MainWindow.export_structure_image` / `save_structure_image`,
+  `Stack3DView.render_image`): the 3D view as shown — turn, zoom, separation, only the layers shown — at 2× without the scale
+  bar, axes, legend, hint or highlight, cropped round what was drawn (`_bounds`), JPG 95, the device's folder by default
+  (`ask_save_path`, "image_dir"). `paintEvent` → `_paint(p, overlays)`.
+- (2026-11-23, user) **Separate Parts** (Structure: combo "Separate Layers / Separate Parts" before the slider;
+  `Stack3DView.set_separate`, gaps only where `Slab.part` changes): `scene3d.part_groups` — a metal part (`ebl_steps._metal_part`)
+  and the top gate stick to the layer under them; the device layers stay together and join the metal part touching them (right
+  below or above; both → a contact metal, then the one below; none → a part of their own — a metal farther away would carry the
+  flakes between with it). Parts are runs of consecutive layers. Xu: S0 | BG | BBN+PT+TMD×2 | MBN+CG(+LEADS) | TBN+TG | CAP.
 - (2026-11-21, user) **First Save asks the device's name** (`MainWindow._name_new_device`, when `spec_path` is None): a name
   already in the library is refused (asked again); files copied into the folder of the old name before (Flake images,
   Stage 2 images) move to the new folder and the spec's paths follow (`devices.rewrite_paths`, then the Stage 2 flow reloads).
   `save()` returns False when cancelled (closing then stays open).
+- (2026-11-24, user) **Auto design: ignore rules for this session** (`auto_design_window`, "Ignore Rules In This Session"):
+  a failed run (or a layout's rule errors) offers a tick per lab value it names (`LabConfig.rule_refs` ∩ `ignorable`: any
+  numeric / yes-no rule; presets that are margins / clearances / gaps / misalignment / minimums — never a size) and "Run again
+  ignoring them". The run uses `LabConfig.session_copy(ignored)`: a deep copy where an ignored rule applies nowhere and has
+  no limit (a length — margin, clearance, misalignment — 0; another min 0, another max ∞, a bool off) and an ignored preset
+  is 0; `save` / `save_presets` are no-ops on it (config/ and the Rules window never change). The set lives on the main
+  window (`auto_design_ignored`) until UStack closes; every layout of such a run says which rules it ignored.
+- (2026-11-24, user) **Thickness from colour** (`ustack/optics.py`, Qt-free numpy; `ustack/thickness.py`): thin-film
+  transfer-matrix reflectance of air | flake | SiO2 | Si, averaged over the objective's light cone (NA; s + p), camera
+  channels = positive Gaussian bands (`CAMERA_BANDS`; the CIE→sRGB matrix has negative lobes that blow the ratios up over
+  the purple oxide), compared as **flake / substrate ratios per channel in linear RGB** (white balance cancels; the lab's
+  images are balanced on the substrate, which looks grey), then the camera's own colour processing (`optics.Camera`:
+  lightness gain, chroma gain, hue turn — fitted). Indices from the literature: SiO2 Malitson, Si Green 2008, hBN Lee 2019
+  Sellmeier, graphite 2.6 + 1.3i (Blake 2007; 0.335 nm per layer). Fit = nearest predicted colour in CIELab (ΔE); hBN
+  colours repeat (~140 nm), alternatives within `ALT_DE` are said; hBN thicker than `HBN_PRIOR_NM` (300) counts
+  `PRIOR_DE` worse in the graphite-vs-hBN choice (a uniform gold piece is bulk graphite). **Thick graphite** (user: gold /
+  black-ish, no number needed): a fit ≥ `THICK_GRAPHITE_NM` (60 nm, the bulk limit), a clipped bright yellowish glint, or a
+  near-black grey piece. Neither fits within `BAD_DE` → "other". Presets (group *Optics (flake thickness)*):
+  `optics.sio2_thickness_nm` 285 (approved, user; a substrate material's `sio2_thickness_nm` wins), `optics.na_<5|10|20|50|
+  100>x` (missing → asked once by Check thickness; the objective is read from µm/px and the 100x field of view,
+  `optics.objective_of`), `optics.camera_*` (pending: fitted by `tools/thickness_training.py` on the lab's 19 labelled colour
+  groups of 'Layer OM Image' — NA 0.75, lightness 1.3, chroma 1.6, hue 2°, 19/19 right material, `docs/thickness_training.md`;
+  no AFM thicknesses exist, so the numbers are the model's: gates 3–9 nm, bottom / middle hBN 2–12 nm, top hBN ~30 or ~160
+  nm). **Flake images › Check thickness** (`FlakeImagesPanel.check_thickness`): `imaging.flake_colours` (interior split in
+  ≤ 3 colour groups = terraces, substrate from the illumination fit under the flake) → each group identified; kept in
+  `image["thickness"]`, shown in the card; "Use … as the layer's thickness" writes `thickness_nm` (+ `layer_count` for
+  graphite) with source "measured". Limits: normal-to-NA cone only, sRGB tone curve assumed, flakes on flakes not modelled,
+  WSe2 monolayers read as ~4-layer graphene (not modelled).
+- (2026-11-30, user: Device 2026-11-22_test_1 — ignoring the misalignment did not help, the top gate is too small even with
+  no margin) **Design requirements can be ignored too**: `config.DESIGN_REQUIREMENTS` (now `req:tg_covers_twisted`, "the top
+  gate covers the whole twisted region" — not a lab value; only requirements whose loss gives a worse device, not one that
+  shorts) are `ignorable`; `session_copy` lists them in `session_ignored`. The window offers them when a failure has the
+  words (`autolayout.requirement_refs`, `TG_COVER_PHRASE`, used by `_tg_cover_reason`). Dropped (`_dropped(v, key)`):
+  `_cover_problems` skips the top gate; `_stage_tg` has no must-hold area but wants the twisted region
+  (`TG_COVER_WANT` = 2 × AVOID_WEIGHT, above the cost of lying over the fingers) and uses the turn-and-shift search, not
+  the slide-out `_aligned`; each layout notes how much of the twisted region it covers. On that device (lab config): 2
+  layouts, 8 pairs, top gate over 79–81 % of the twisted region, every rule met, 19 s. **Ignore section fixed**: its
+  "Run again" button sat in a nested layout that the refresh did not empty (buttons piled up over the text) —
+  `auto_design_window._clear_layout` empties nested layouts; `RuleLinks.set_keys` takes old links off the screen at once
+  (`setParent(None)`; `deleteLater` alone left them drawn, overlapping).
+- (2026-11-25, user) **New device › Start from a template**: the "Edit Template" button is gone; the primary button on that
+  tab is **Choose template** (also a double-click on a template; `NewDeviceDialog._primary`), which opens the Edit Template
+  step; there the primary button is Create device.
+- (2026-11-25, user: Check thickness read Stack 1's bottom hBN as graphite) **Colour model refitted with the lab's NA**: the
+  fit had the NA free (0.75) while the lab's 100x NA is 0.9 — at 0.9 thin hBN (~10 nm) and ~20 nm graphite swap. Now the
+  objective's NA is the lab's and the light cone = NA × `optics.illumination_fill` (preset, pending, fitted 0.85: the
+  illumination aperture is narrower than the objective's; `Camera.fill`, applied in `predicted_lab`); camera refitted
+  (lightness 1.25, chroma 1.55, hue 2°), the wrong material must fit ≥ 4 ΔE worse in the fit (`MARGIN`); 19/19 right with
+  both materials compared; Device 2026-11-16's flakes (the user's borders) all right. `tools/thickness_training.py` takes
+  the NA from `optics.na_100x` (the training images are 100x). config/presets.json's camera entries were refreshed (still
+  pending). **A traced flake is checked against its own material only** (user): `optics.identify(..., material=)` fits
+  only that material's colours (a poor fit is said, the material kept; thick graphite only for graphite);
+  `thickness.check_flake` raises for a material the model does not know (WSe2…), and the Check thickness button shows only
+  on graphite / graphene / hBN layers. Stray flakes still compare both (`classify_rgb`).
+- (2026-11-25, user question) **Ignoring a rule drops it**: `session_copy` sets an ignored rule's `applies_to = []`, so a rule
+  that is a requirement is left out entirely (validation; the auto design's `Values.xu_margin` is None → the middle hBN need
+  not hold the TMD; test `test_an_ignored_requirement_rule_is_dropped_completely`). Only a margin / clearance of a physical
+  requirement (fingers on the bottom hBN, contact gate on its hBN, bus off the TMD, electrodes off the flakes above, gate
+  contact off the hBN / conductors, top gate off the landings) becomes 0: those requirements are not lab rules — dropping
+  them would make a device that shorts — so they stay. The window's hint says so.
+- (2026-11-24, user) **Stray flakes: graphite / hBN / other** (`debris.find_in_image` keeps each off-stack piece's colour,
+  `extra["colour"]` = median RGB, substrate under it, clipped share; `ebl_flow.label_materials` after Find, `thickness.
+  classify_rgb`, no question asked — an NA not set counts as 0): `d["material"]`, `material_text`, `material_sure`. EBL canvas
+  and Draw / edit…: graphite **red**, hBN **blue**, other flakes **green** (dashed; `ebl_flow_panel.DEBRIS_COLORS` /
+  `debris_style`); bubbles purple, cracks brown, particles amber. The Kind box offers "Stray flake: graphite / hBN / other"
+  (set by hand = `material_how` "hand", kept by later labelling, and saved as an example in `library/training/
+  materials.json`, which `tools/thickness_training.py` adds to its fit with the NA of its objective). `ebl_flow.conducting(d)`:
+  a particle or a flake that is not hBN — only those are "one lead at most" (router `exclusive`, Check row). On the lab's 5x
+  bond-pad image the blue / teal pieces read hBN and the big gold ones graphite; teal pieces can be ~18 nm graphite or ~9 nm
+  hBN (near-identical colour: said "uncertain"); mid-yellow pieces fit poorly at 5x (ΔE ~10) — the lab's corrections refit it.
+- (2026-11-24, user) **Bond-pad leads** (electrodes card › "Bond-Pad Leads": Check leads (primary) · Fingers to connect…):
+  `ebl_flow.check_leads` — the step's lowest-magnification aligned image (the 5x), region = hull of the pads layer ∩ the image
+  frame, every piece off the known metal (pads, markers, landing, earlier patterns; masked `LEAD_MASK_PX` at `LEAD_WORK_UM`
+  0.6 µm/px, ≥ `LEAD_MIN_AREA_UM2`) → kind flake + material, stored in `FlowStep.debris` with `zone: "leads"` (Find keeps them:
+  `set_debris(..., zone=)`; the router ignores that zone); `FlowStep.leads` = {image, date, found, leads_seen, leads}.
+  `lead_status` (on the fly, both zones): nets = the pads layer merged (a lead + its pad); a graphite flake within
+  `LEAD_TOUCH_UM` (2.5) of two nets joins them (union-find) — every lead of a joined group is **unavailable**; an "other" /
+  unsure-hBN flake doing so is a *possible* short (said, kept). Leads numbered from 1 in `pad_ends` order. Canvas: shorted
+  leads red, possible orange. `_route_electrodes` never uses unavailable leads and raises "Not enough bond-pad leads: N
+  electrodes need one each, but only M of the K leads are free (…). Connect fewer Hall-bar fingers…" when short; `leads_text`
+  / `electrodes_needed` (fingers chosen + contact-gate bus ends + one per gate) say it in the card (warning banner) and Check
+  leads alerts (offers the finger dialog). **Fingers to connect…** (`FingerChoiceDialog`, `FlowStep.use_fingers`, None = all):
+  only those get Hall-bar electrodes. Check rows "Electrodes off bond-pad leads shorted by graphite", "Enough usable bond-pad
+  leads".
+- (2026-11-24, user) **Fingers bend round bubbles** (`fingers.fit_bends`, run by the Hall-bar Generate before the lengths are
+  cut): per column, at every height t (`BEND_STEP_UM` 0.25 µm slabs) where the grown bubbles / cracks cross the fingers,
+  `_pack_level` puts the centres in the free gaps (every split of the fingers inside an obstacle tried, neighbours pushed,
+  least movement; widths and spacing × sec(max bend)); a second pass makes each finger pass on one side all the way; each
+  finger's offset ramps at ≤ `fingers.max_bend_deg` (preset, program, 20°), is 0 up to `ebl_flow._straight_to` (twisted
+  region, contact-gate teeth + bus, + 1 µm) and constant over the square end; crowding on the ramps is re-packed with the
+  slopes there (`_spread`, isotonic regression). `FingerParams.bends` {"top:i": [[t, du], …]} (saved, FITTED);
+  `FingerArray.finger` warps the drawn finger (`_warp`: densified, moved by the bend, width kept across the bent part), the
+  centre line has every bend point (`point_at` / `finger_path` walk it). Spacing = `ebl.electrode_spacing_target_um`, else
+  the hard minimum, else the design's own gap. A column that cannot pass stops before the obstacle as before (said); what
+  still touches one after bending is cut by `fit_finger_lengths(avoid=)`. Tests: `tests/test_optics_leads_bends.py`.
+
+- (2026-12-07, user) **Graphene with metal gates, 1D Hall bar etched out of the twisted region** (`ustack/gr_hallbar.py`,
+  learned from the lab's MATTG batch 2 drawings in `Gr device training/MATTG Batch 2 100826/KLayout_4_devices_FIXED`, read
+  only). Layer meanings as the user gave them (`lab_designs.MATTG_BATCH2_LAYERS`; the board etch, top gate and Hall-bar etch
+  change places between files; the user's second "Stack 5" list is stack 6). **Layer 9** is the region the board etch keeps
+  (= the hole of the board-etch exposure) in stacks 1, 4, 5; in stack 6 a small box at the top-gate lead's end, no electrode on
+  the gate — reported, not used. The KLayout sessions call the Hall-bar etch "Contacts". Process (user): metal bottom gate →
+  stack dropped → **board etch** (only a window kept) → **metal top gate** → **Hall-bar etch** (the top gate protects the
+  channel) → **contacts** (1D edge contacts on the arm ends + gate electrodes + leads; GDS purpose `contacts`, 8/0 pending =
+  the lab's layer 8). `ebl_steps`: new `board_etch` ("Board etch"), `stack_etch` renamed "Hall-bar etch", `GR_STEPS`,
+  `gr_workflow(steps)` (a metal top gate before the Hall-bar etch, no finger array) and `generated(key, steps)` (the panel's
+  Generate and `ef.generate` use it); `default_steps` puts board etch → metal top gate → Hall-bar etch → contacts when a metal
+  top gate is written on the finished stack (xia_graphene's template changed to that, the DRC notes' order). New built-in
+  template **`mattg_metal_gates`** (Ti/PdAu bottom gate and Ti/Au top gate from the Fab Manual, pending; three graphene layers,
+  twists 1.22 / −2.44 only as suggestions from the image names — confirm the convention). **Design** (local frame u along the
+  bottom gate): arms `gr.strip_width_um` at `gr.strip_pitch_um`, source (first, +v from the top gate's far edge) and drain
+  (last, −v), probe arms across the gate with their contacted end (last `ebl.contact_overlap_um`) `ebl.device_etch_beyond_bg_um`
+  from the gate in every direction (`_gate_span` over ± that distance: where the gate widens next to an arm the end goes farther),
+  ends serrated (`gr.serration_*`); top gate inside the gate by `gr.tg_inside_bg_um`, the fit first keeps it ≥
+  `gr.tg_width_target_um` (the lab's narrowest channel), then maximises arms, then fewer bubbles under it, then width; lead
+  (`gr.tg_lead_width_um`, round joints) from the end that leaves the graphene sooner, 45° away from that end's source/drain arm,
+  clear of the gate, on until `gr.tg_exit_clearance_um` (missing → asked) out of every graphene outline; kept window = Hall-bar
+  square (arms + top gate + `gr.hb_square_margin_um`) shrunk by `gr.square_beyond_kept_um` + a strip
+  `gr.kept_around_tg_lead_um` round the lead to that point (the lead never climbs a graphene edge); board etch = every flake on
+  the chip and every stray flake (debris kind flake) grown by `ebl.etch_mask_overhang_um` − kept window; Hall-bar etch = square −
+  arms; bottom gate = the lab's strip (`ustack/data/gr_bottom_gate.json`, identical in all four files) at the bond-pad site,
+  its electrode on the wide end (`gr.bg_contact_overlap_um`). Everything inside the twisted region shrunk by
+  `gr.twisted_margin_um` (missing → asked). Fit = raster (0.05 µm) longest run per phase with S/D + top-gate band from per-column
+  runs, then sizes from the exact gate geometry and an exact containment check (an arm sticking out → that place blocked, refit).
+  Bubbles / cracks: an arm bends round one (`_try_bend`, `fingers.max_bend_deg`, spacing target then `ebl.arm_spacing_min_um`),
+  else its place is blocked. Arms at most: the step's "Arms at most" (`FlowStep.max_pairs`), else what the bond-pad leads take.
+  The plan (`FlowStep.gr["layout"]`, `GrLayout`) is fitted at the first plan step generated and reused by the later ones
+  (`gr_plan_owner`); the canvas draws it dashed (Layers › Hall-bar plan). **Contacts** (`_gr_contacts`, also for an
+  `electrodes` step in this workflow): terminals from `gh.terminals` — a `gr.contact_width_um` box over the arm end, then a
+  fixed **fan-out** (straight past the box, then spread away from the middle until neighbours are electrode width + spacing +
+  1 µm apart; the angle capped so diagonal neighbours stay ≥ `ebl.contact_spacing_min_um`, the lab's own go to ~0.4) — the top
+  gate's lead end (`gr.tg_contact_overlap_um`), the bottom gate's wide end; electrode width `gr.electrode_width_um` (the lab's
+  near the device); routed by `_route_electrodes`. Router obstacles in this workflow: earlier metal steps (etch masks are not
+  metal: `ETCH_PURPOSES`; the gates owned by their own net), every arm, the kept strip under the lead; graphene outlines are not
+  obstacles (etched). Check rows (`_gr_rows`): Hall bar inside the twisted region, contacted ends off the gate, top gate inside
+  the gate, arm spacing, top-gate width, lead out of the graphene, lead off the bare gate, board etch keeps the Hall bar /
+  clears the flakes, top gate over the channel, Hall-bar etch keeps the arms / leaves no graphene, each contact on one arm end or
+  gate only, every arm end contacted; etch masks skip the metal width / spacing rules. Presets (group *Graphene 1D Hall bar*):
+  measured *pending* (`tools/learn_graphene_designs.py` → `docs/mattg_design_report.md`, with a reproduction table and
+  `docs/training/mattg_generated_<stack>.jpg`), `gr.twisted_margin_um` / `gr.tg_exit_clearance_um` *missing*. On the lab's
+  chips with the lab's Hall-bar square as the region: stacks 1, 5, 6 Check-clean, all electrodes routed; with the drawings' own
+  ~1.0 µm contact-to-gate distance instead of the rule's 1.5: stack 5 11 arms / 3.2 µm channel (lab 10 / 3.38), stack 6 8 (lab 8).
+  **Stage images** (`tools/mattg_registration.py` → `docs/mattg_registration.md`, overlays `docs/training/mattg_reg_*.jpg`):
+  every stage aligns (markers, pads, the bottom gate); vs the lab's KLayout placements 100x 0.02–0.12 µm, 20x 0.19–0.30 µm. The
+  2026-10-19 images already show the electrodes (the finished device). Stage 2's Generate for the other graphene templates
+  (graphite gates, no metal top gate before the etch) is still by hand. (Flake layout › Auto design: see 2026-12-08.)
+- (2026-12-07) **`router.wire` joints** are arc sectors from one piece's corner to the other's, edges tangent there
+  (`_joint`): the 16-gon round each joint stuck out past the sides by a few nm and the width / spacing checks saw slivers.
+- (2026-12-08, user: "train the auto design for graphene devices … regardless of how many layers … just maximize the twist
+  angle" — read as *the twisted region*, the overlap of the device layers; the twist angles are the user's and kept)
+  **Flake layout › Auto design for graphene with metal gates** (`ustack/autolayout_gr.py`; `autolayout.roles /
+  required_values / auto_design / apply_candidate / saved_candidates` hand a stack to it when `autolayout_gr.applies`:
+  `ebl_steps.gr_workflow` + a metal bottom gate; `made_patterns` is empty there). Stages: (1) **device layers** (any number;
+  one = the flake) shifted only (twist kept; "Keep the twist" off also turns them) to maximise the overlap of the layers
+  *each shrunk by `stack.alignment_shift_um`* (what is sure to be twisted): `overlap_search` — FFT overlap correlation on a
+  0.25 µm raster, `SEEDS` distinct starts of the 2nd layer on the 1st, greedy for the rest, coordinate ascent (each layer
+  against the overlap of all the others) until nothing moves, exact area by KLayout; (2) **drop on the bottom gate** (the
+  stack's turn + shift relative to the gate, which is on the chip first: Stage 2's generated bottom gate, else the lab's
+  strip at the bond-pad site): estimate = the twisted region turned in 5° steps (1° refine), eroded across by each gate
+  stretch's width + 2 × (`ebl.device_etch_beyond_bg_um` + `ebl.contact_overlap_um` + `gr.twisted_margin_um`), longest run
+  along the gate; the best `POSES_EXACT` (both ends) fitted by Stage 2's own `gr_hallbar.fit_hall_bar` + `plan_top_gate`;
+  with a flake already on the chip the pose is Stage 2's (`_plan_frame`); (3) **hBN / other insulating flakes** hold the
+  window the board etch keeps (`gr_hallbar.kept_region`) by the misalignment and want the graphene (`autolayout.search_flake`;
+  a twist-set flake keeps its turn). A conducting non-device flake is refused (both gates are metal). Misalignment
+  fallback full → half → 0 (noted). Ranked by the area after misalignment, then probe arms, then top-gate width; one layout
+  per flake placement. `GrCandidate` (`pairs` = probe arms, `fingers` = arms, `comb` = top gate for the preview; `metal`:
+  bottom_gate, top_gate, arms, kept, contacts in the Flake-layout frame; `chip_frame`; `layout` = the GrLayout). Apply
+  keeps them in `spec.stage2["auto_design"]["gr"]`: `ef.auto_plan_polys` maps metal BG / TG / contacts layers
+  (`GR_PLAN_PATTERNS`), `layout_patterns` / `structure_footprints` draw them (`GR_PATTERN_LAYERS`, replaced by Stage 2's
+  metal bottom gate / top gate / contacts once generated), and `ef.auto_chip_frame` gives Stage 2 the drop place while no
+  flake is on the chip (`_plan_frame`, `not_yet_on_chip`, `_pattern_frame`). Window: "Probe arms at most", its own text,
+  the gate and the kept window drawn. **Learned / checked on the lab's layouts** (`Gr device training/2026-09-26/MATTG2.pptx`:
+  per stack two hBN photos placed and turned, the three graphene pieces drawn at their stacked places;
+  `lab_designs.read_layout_slides` / `picture_to_slide`, `tools/learn_graphene_layouts.py` → `docs/mattg_layout_report.md`,
+  `docs/training/mattg_layout_stack<k>.jpg`): from a scrambled start UStack finds the lab's placement or slightly more —
+  after 2 µm misalignment stack 4 161 vs the lab's 159 µm², stack 5 1075 vs 1027, stack 6 225 vs 220; 0.5–5 s; the lab's
+  hBN reach 2.4–9.6 µm past its twisted region. Tests: `tests/test_autolayout_gr.py`. (Superseded 2026-12-09: the tool now
+  builds the layouts from the labelled photos, monolayer only — see below.)
+- (2026-12-09, user: the lab's flake photos cut out of the slides, labelled, in `Gr device training/Layer OM Image/Stack k/`
+  — `… graphene 3 cut.png`, `… top hBN.png`, `… bottom hBN.png`; read only. "Some folded regions and some non monolayer regions
+  on each graphene: the identify function must separate monolayer from higher layer numbers.") **Graphene layer counts and
+  cut pieces** (`ustack/graphene_layers.py`, Qt-free): the photos are the slides' pictures at 1695 px (same photos, not
+  turned); the graphene photo is ONE monolayer cut by two thin straight cuts into three pieces in a row, one per graphene
+  layer. `layer_map(image, um_per_px, sio2, na)`: working copy at `WORK_UM` 0.17 µm/px; the bright halo varies more than a
+  monolayer's contrast (~13 % green), so log linear RGB = polynomial (`POLY_DEG` 6) + one constant per region bounded by
+  sharp steps (`EDGE_GRAD`; interiors eroded so a soft stretch of edge cannot join two regions), then refitted with one
+  constant per layer class; contrast = 1 − I / illumination. The main green peak's layer count N = the one whose model
+  contrast (`optics.ratio_table`) × `CAMERA_GAIN` (1.45; measured 1.44–1.51 on the three photos) is nearest; its colour must
+  darken green most (`RED_GREEN`, `BLUE_GREEN`: else "not graphene" — the hBN photos are refused). Glare at the halo's
+  centre lowers every contrast up to ~20 %, so the monolayer level is a smooth fit (`LOCAL_DEG` 2) and each pixel's count =
+  contrast ÷ that level split half-way between the model's levels (1, 1.90, 2.71, 3.44 …): classes 0 (substrate, cuts),
+  1–6, `THICK` 7+, `BETWEEN` −1 (weaker than a monolayer: tears, sub-resolution wrinkles, edges). `find_pieces`: parts ≥ 1
+  layer split by the cuts, edge pixels within `ATTACH_UM` joined; the pieces within `CUT_GAP_UM` of the largest = the cut
+  flake, ordered along it (`order_along`); each `Piece.border` = its monolayer part (largest, holes filled); `parts` = its
+  folds (bilayer), thicker graphite, tears (≥ `TEAR_OPEN_UM` wide) with `inside` (within the border) — image px. Found: stack
+  5's bilayer strip (54 µm²), stack 6's 3–7+ layer graphite along the pieces (~130–160 µm² per piece), stack 4's wrinkles by
+  the lower cut. **Against the lab's outlines** (each fitted on its piece by a turn + shift, `tools/learn_graphene_layouts.py`
+  → `docs/mattg_layout_report.md`, overlays `docs/training/mattg_layers_stack<k>.jpg`): IoU 0.87–0.98 for all nine pieces;
+  90–99 % of each lab outline is monolayer; the lab leaves the thicker parts out (stack 6 ≤ 1 % inside, stack 5's strip
+  16 %) — so **a graphene layer's border = its monolayer**. The lab drew one end piece unmoved, the middle one piece-spacing
+  away, the far end two; which end is the top layer is not in the slides (outline numbering one way in stacks 5 / 6, the other
+  in 4) — ask the lab. **App**: Flake images › **Find cut pieces…** (graphene layers, also in the trace window's tool bar:
+  `FlakeImagesPanel.find_cut_pieces`) → `CutDialog(texts=, by_stack=True)`: pieces in order along the flake, piece 1 → the
+  lowest layer of that material by default, **Reverse**; `distribute` (how "cut", kept by Trace all) + `trace["mode"] =
+  "monolayer"`, `trace["parts"]`; the trace window draws the parts dashed (red folds / thicker, orange tears) and the panel
+  lists them. **Trace all** on a graphene layer (`thickness.is_graphene`) uses the pieces (`_trace_graphene`: several → the
+  same-material layers without a hand-made border / with no other image, in order; one → this layer's monolayer border).
+  **Check thickness** on graphene counts layers inside the border (`thickness.check_graphene` → monolayer µm² and %, each
+  kind; "Use 1 layers …" writes 0.335 nm / 1 layer). **Auto design**: `graphene_layers.not_monolayer(layer)` (inside parts,
+  through the image record — they follow its twist turn) are holes in `autolayout_gr.overlap_search(..., holes=)`
+  (`_Layer.usable`, `_overlap_sets`): the twisted region is monolayer only, the note says how much was left out.
+  **hBN by role**: the lab's bottom hBN reaches 4.0–7.9 µm past its (monolayer) twisted region all round, the top hBN
+  2.7–3.8 µm; the auto design's hBN now want rings round the twisted region (`HBN_ROOM_UM`: 1, 2, 3, 4, 6, 8 µm, weights
+  3, 2, 1.5, 1, 1, 1) besides the graphene (`HBN_GRAPHENE_WANT` 0.5): UStack bottom 9.1–10.1 µm, top 2.0–6.0 µm. Layouts
+  (monolayer, 2 µm misalignment): lab 137 / 999 / 209 µm², UStack from a scrambled start 138 / 1065 / 219 µm² (stacks 4 / 5 /
+  6), probe arms lab layout 3 / 19 / 5, UStack 3 / 20 / 4 (area ranks first). Tests: `tests/test_graphene_layers.py`
+  (synthetic photo: halo, three cut pieces, a fold inside, graphite attached, a tear; the panel; the auto design's holes; the
+  lab's photos when present), `tests/test_autolayout_gr.py` (lab layouts from the photos).
+- (2026-12-09, user) **Graphene top hBN need not encapsulate the graphene** (it is etched away round the Hall bar anyway):
+  in the graphene auto design (`autolayout_gr._place_top`, run before the bottom hBN) an insulating flake between the graphene
+  and the metal top gate (`GrRoles.under_tg`; `top` = every insulator above the graphene) must lie, by the misalignment, under
+  the top gate's body and under the strip of its lead until the lead is `gr.tg_exit_clearance_um` out of the graphene
+  (`gr_hallbar.tg_cover_region` = body + `lead_strip`) — the one place where no graphene sticks out from it, so the gate is
+  wired out without touching graphene — and otherwise covers as much graphene as it can (want: Hall bar `TBN_HALLBAR_WANT` 2,
+  twisted region 1, graphene 1). The lead leaves by the shorter end; when the top hBN cannot cover that way, by the other
+  (`plan_top_gate(direction=)`, `_replan`); neither → an error with both sizes. The kept window (bottom hBN) follows the lead
+  chosen. Score tie-break: Hall bar under the top hBN. Notes say how much of the Hall bar / graphene each top hBN covers. The
+  bottom hBN keeps holding the kept window. **The two metal gates are parallel strips, the top one over the bottom one**
+  (already so by construction — the Hall bar's frame is the bottom gate's); `autolayout_gr._parallel_gates` turns a breach into
+  an error, and Stage 2's metal-top-gate Check has rows "Top gate parallel to the bottom gate, over it" (longest edges of top
+  gate ∩ bottom gate vs the gate, ± 2°) and "Top gate on the top hBN wherever graphene is under it" (`_gr_top_gate_rows`,
+  `autolayout_gr.top_hbn_uids`). Lab layouts (report): top hBN 2.2–4.5 µm past the twisted region (no longer a target).
+- (2026-12-09, user) **Top-gate lead away from the bottom gate** (`gr_hallbar.plan_top_gate`, as the lab's MATTG drawings):
+  from the body's end it leaves the gate at `gr.tg_lead_exit_deg` (67.5°, lab 50–78°) until its kept strip is clear of the
+  gate by the spacing, then runs straight turned `gr.tg_lead_diverge_deg` (8.5°, lab 4–26°) away from it — never parallel;
+  deepened in 0.5 µm steps while that run comes within the spacing of the gate (where it widens) — until it is out of the
+  graphene; both presets *pending* (measured). `kept_end` is the local u where the kept strip ends (`_cut_at_u` interpolates
+  on the slanted run); `tg_terminal` lands along the last stretch. **Graphene never on the metal bottom gate**: the bottom
+  hBN (every insulator below the graphene) must also hold the graphene over the gate grown by the misalignment
+  (`_finish`: `on_bg`), by the misalignment; failing only that → "… would touch the bottom gate" (`_bg_touch_text`); Stage
+  2 Check row "Graphene off the bare bottom gate" (`autolayout_gr.bottom_hbn_uids`). **Bottom gate horizontal in Flake
+  layout**: with every flake free the whole candidate is turned (`_level`: outlines, poses, metal, chip frame → a shift
+  only; twist kept); with a flake fixed by hand only drops that keep it horizontal (`_place_on_gate(level_turns=True)`),
+  and a note says what a free drop would give; flakes on the chip set the frame (not levelled, noted).
+  `auto_design(level_gate=False)` rates a given layout with a free drop (the report tool's lab layouts).
+- (2026-12-10, user) **Draw bottom gate… needs no image**: the Draw … window (`ui/shape_window`) always shows the bond-pad
+  pattern (landing, pads, markers) and, with no aligned image, opens on the device site (image box "none"); the Metal
+  bottom gate card (`ebl_flow_panel.BARE_CHIP_STEPS`) hides images / alignment / flakes / bubbles (built, hidden — the
+  card attributes stay bound) and says it is written on the bare chip.
+- (2026-12-10, user) **MATTG batch 2 chip** bond-pad preset (the graphene test devices): layers 1/3/4 of the lab's MATTG
+  `stack_1.gds` (identical in 1/4/5/6; same pad frame as the tWSe2 chip, 236 markers against 201), built in
+  (`ustack/data/bondpads/mattg_batch2.*`) and a lab copy (`library/bondpads/mattg_batch2_chip/`), written by
+  `tools/make_bondpad_preset.py` (`PRESETS`). Graphene metal-gate devices start on it (`ebl_flow_panel.GR_CHIP`), others on
+  the lab's default.
+- (2026-12-10, user) **Graphene: the twisted region from the LUT image, no layer located** (`ustack/lut.py`,
+  `ui/lut_window.LutDialog`; the graphene plan steps' cards › "Twisted Region From The LUT Image"): one LUT image per step,
+  50x or 100x (`FlowStep.lut` = {path, objective, transform, how, stack}). Placed (`lut.place`) as the bright-field image
+  of the same frame when their edge maps agree (`same_field_score` ≥ `SAME_FIELD_MIN` 0.35: the lab's LUT is that frame at
+  half resolution — lab pairs 0.62–0.80, other frames ≤ 0.07), the similarity scaled by the width ratio; else chained onto
+  the finest aligned image on edge maps (`registration.align_to_image`; a 100x LUT on the 50x: 0.03 µm from the colour
+  chain); after Load and every Align. Against the lab's own placement of its LUT images (KLayout sessions, stacks 1 / 4 / 5):
+  0.06 / 0.23 / 0.07 µm at the device. The window: the LUT contrast-stretched (`stretched`), Find = a click
+  (`find_region`: flood fill on the smoothed main channel, neighbours within the Sensitivity in grey levels — light
+  fall-off passes, a layer edge stops it), Shift-click adds a piece (the bottom gate shifts every shade over it, so the part
+  over the gate is a click of its own; pieces joined across `JOIN_UM` 1 µm — the edge pixels belong to neither), the
+  polygon tool draws it, points edit it, "From the plan" starts from Flake layout's / the auto design's twisted region
+  through `_plan_frame`. `twisted_how` = "LUT image: found / drawn / edited / from the plan…" (`ef.LUT_HOW`, kept by
+  `refresh_twisted`); Generate (`gr_fit`) fits the Hall bar on it. **On the lab's images the edges between graphene layers
+  are faint**: tested against the lab's Hall-bar squares, a click runs past them or stops short — the window is built for
+  correcting / drawing, Find is a helper. `lut.stack_outline` (main channel over Otsu, not metal — red / blue as strong)
+  = every flake: the board etch clears it when the flakes are not located (`_generate_gr`, noted). Tests: `tests/test_lut.py`.
+- (2026-12-10, user report on MATTG stack 4 test: after switching from the Sihong 6-pattern substrate (site (−7000, 3500)) to
+  the MATTG chip (site (0, 0)) neither the bond pads nor the aligned image showed) **Switching bond-pad presets moves what is
+  on the chip** (`ebl_flow.shift_chip`, called by `EBLFlowPanel._choose_bondpads` with new site − old site): image
+  alignments (+ picked pairs), outlines, twisted regions, patterns, plans, bubbles, accepted errors, found patterns, the
+  finger array's centre, routes, the contact gate's reach, the graphene layout frame / bottom-gate contact end, the LUT
+  placement and stack, the auto design's chip frame and the saved view; the bond-pad lead check (other leads) and the step
+  findings are dropped. The canvas no longer fits to shapes more than the site radius + 1 mm from the site (the image /
+  site instead); `ebl_flow.chip_offset` says how far they lie. The device's saved data was repaired once (located hBN and
+  projected graphene at board etch, their copies at the bottom gate, moved by (+7000, −3500); backup kept outside the repo).
+  **Auto design (graphene)**: flakes on the chip far from the bottom gate (`autolayout_gr._check_on_chip_near_gate`, none
+  within 50 µm of it) → one plain error naming them, where they lie and how far from the gate, and what to do (locate them
+  again / move the gate) — before, the run tried every margin and said "the twisted region is 16 × 11 µm, needs 10 µm",
+  once per margin; "No layout found" now gives the reason at the smallest margin and lists the margins tried.
+  **Flakes left on another chip** (devices saved before the fix — the app still running the old code saved the stranded
+  data back): `ebl_flow.stranded(flow, bp, presets)` finds outlines / twisted regions / patterns more than the site radius
+  + 1 mm from the chosen chip's site and the preset whose site holds them; the Bond Pads card then shows a warning and
+  **Move them onto this chip** (`EBLFlowPanel.move_stranded` → `ef.move_stranded`: only what lies far away moves, by that
+  preset's site → this site; aligned images and the bottom gate written here stay).
+- (2026-12-10, user: "make the Hall bar as long as possible … the short side is along the back gate … a very short top
+  gate") **Graphene auto design: the longest Hall bar.** Found on MATTG stack 4 test: the limit is the lab's 2 µm
+  misalignment margin, not the turn — each graphene piece shrunk by 2 µm, Graphene 3 is ~12 µm wide while a Hall bar needs
+  10.25 µm across the gate (gate 5 µm + the arm ends 2.6 µm beyond each edge), so no turn or placement holds more than a
+  ~10 µm strip (3 probe arms, top gate 8.2 µm); 1.5 µm → 6 arms (13.4 µm), 0.5 µm → 7, 0 → 8 (17 µm). Now:
+  (1) `autolayout_gr.hallbar_search` (beside `overlap_search`, the best 2 in front of its placements): for every direction
+  the gate may take in Flake layout (1° steps; the gate's way in the chip frame when flakes on the chip fix it; the gate
+  angle when a hand-fixed flake keeps it horizontal) each movable layer's longest strip as high as the Hall bar must be
+  across the gate (`_longest_strip`, per gate-stretch height from `_gate_segments`) — the layers shifted so the strips'
+  middles coincide — one placement per direction ≥ `HB_APART_DEG` (20°) apart, `HB_KEEP` (9) at most (the longest can
+  fail on the top hBN: with the graphene running along the gate the top-gate lead must go far to leave it), each then
+  grown to the largest overlap that keeps the strip in every layer (`overlap_search(..., must=[strip], start=shifts)`:
+  coordinate ascent only over positions whose mask holds ``must``); (2) candidates rank by probe arms (and the top gate ≥ the lab's narrowest channel) before the twisted
+  area (`_finish` score); (3) **longer Hall bars with less margin** (`LONGER_MARGINS` = 0.75, 0.5, 0.25, 0 × the lab's):
+  after the layouts at the margin used, a layout at a smaller margin is added when it has more probe arms than every one
+  before it — first note "Longer Hall bar with less margin: N probe arms (top gate L µm long) instead of M with X µm of
+  margin — only if the stack is aligned to within Y µm (… stack.alignment_shift_um …)", summary "misalignment margin Y µm
+  (lab X)"; never in place of the lab's margin (`GrCandidate.full_shift`). Summaries give the top gate's length
+  (`_tg_length`). The attempt per margin is `_run.attempt`. `geometry.sized(reg, 0)` returns `reg.dup()` (KLayout 0.30 has
+  no `Region(Region)`: a 0 µm margin crashed the graphene auto design). MATTG stack 4 test (all flakes free): 24 s. The
+  lab's layouts (report; lab config, 2 µm): probe arms lab / UStack 3 / 3, 18 / 20, 5 / 6 (stack 6: 203 µm² after
+  misalignment vs the lab's 209 — arms first); `test_the_lab_layouts_are_matched_or_beaten` now asks for at least the lab's
+  arms, and its area only at equal arms.
+  (Later 2026-12-10, user: "remove our old design scheme, completely adopt the new one"; the window showed 3 layouts with
+  3 arms at the lab's margin and 3 longer ones.) **Only the longest Hall bar**: `_run.attempt` places the device layers by
+  `hallbar_search` (+ the area polish) only — the largest-overlap states are used only when nothing can move or the gate
+  has no stretch ≥ 5 µm; where a smaller margin holds more probe arms, the returned list is those longer layouts only (one
+  per margin, each longer than the last, each with its "Longer Hall bar with less margin … stack.alignment_shift_um" note);
+  the lab-margin layouts come back only when no smaller margin gains arms. `auto_design(..., longer=False)` returns the
+  lab-margin layouts (the report tool and `test_the_lab_layouts_are_matched_or_beaten`). **Progress ≤ 100 %**: it went
+  16 → 166 % (the placement loop divided by `STATES_KEPT` while it ran over more states, and every margin restarted the
+  fractions); now each margin tried is one slot of the bar (`bar` in `_run`; a fallback margin adds a slot), the fraction
+  never goes back, stays ≤ 99 % until "Done." at 100 %; the window clamps to 0–100 too.
+- (2026-12-10, user) **Etches in Flake layout and the Structure tab** (every device whose steps include `board_etch` /
+  `stack_etch`, `ef.ETCH_STEPS` → purposes board_etch / hallbar_etch): `ef.etch_patterns(spec, flow, view, config)` = each
+  etch's exposure in the Flake-layout frame, process order — Stage 2's shapes of that step (generated or drawn, through
+  `_pattern_frame`), else the graphene auto design's plan (`_planned_etch`: the Hall-bar etch = `plan["gr"]["metal"]
+  ["hallbar_etch"]`, kept by `autolayout_gr._finish` since this date — older plans rebuilt from `plan["gr"]["layout"]` with
+  the config —; the board etch = the flakes on the chip at that step grown by `ebl.etch_mask_overhang_um` when set, minus
+  `metal["kept"]`). Flake layout › **Show etch borders** (shown only with an etch step, on by default): each exposure shaded
+  lightly, board etch orange, Hall-bar etch violet (`main_window.ETCH_COLORS`, program choice), dashed when planned, below the
+  flakes' lines (z 98). Structure › **Before Etch / After Etch** (`MainWindow.etch_mode`, shown only with an etch step):
+  `structure_footprints(..., etched=True, config=)` → `ef.etched_footprints`: each etch removes its exposure from every
+  non-metal flake on the chip at that step (`present_layers`), except where metal written before it lies above the flake
+  (the metal top gate keeps the channel); metal is never etched. The title's tooltip says "after Board etch (planned), …".
+  Tests: `test_etch_borders_and_the_stack_after_etch`, `test_flake_layout_and_structure_offer_the_etch`.
+- (2026-12-10, user) **Structure tab bar**: left to right Before / After Etch (shown with an etch step), Separate Layers /
+  Parts, the separation slider (stretches 120–320 px), Export to image…; the device name and "Show all layers" are gone (a
+  legend swatch hides / shows a layer). `MainWindow.title_label` is kept hidden: its text / tooltip still record what the
+  3D view shows ("with Stage 2", "after Board etch …"). Test: `test_structure_bar_holds_etch_separation_slider_and_export`.
+- (2026-12-10, user: stray horizontal lines across the arms' tips and out of the top-gate lead in Flake layout) **Shapes
+  with holes drawn without cut lines**: `geometry.to_polys` stores a polygon with holes as one outline joined to each hole
+  by a cut (KLayout's `resolved_holes`), and every canvas drew that cut. `canvas.cut_rings(points)`: a polygon whose vertices
+  repeat is merged by KLayout back into hull + holes; `rings_path` draws them (odd-even fill). Used by
+  `Canvas.add_overlay_polys` (Flake layout's etch borders and metal, the EBL canvas's overlays, every drawing window) and
+  `PolygonItem.paint` (editable shapes, e.g. a generated Hall-bar etch mask): only the drawing changes — the points, the
+  GDS and the editing keep the one outline. Test: `test_shapes_with_holes_are_drawn_without_cut_lines`.
+- (2026-12-10, user) **Any message can be copied** (`ui/copytext.py`, installed by `app.make_app`): every wrapped label,
+  banner and message-box text is selectable (drag, ⌘C, right-click › Copy); every list / tree / table copies its chosen
+  rows with ⌘C (cells tab-separated) and has right-click › Copy / Copy all where it has no menu of its own. A wrapped
+  label that must react to clicks sets the property `no_copy`.
+- (2026-12-10, user) **Auto design window**: the left column starts at 520 px (≥ 340, stretches 2 : 3 with the canvas),
+  captions 160 px; `RuleLinks` wraps its links (`widgets.FlowLayout`, minimum width = the widest link) — a long row of
+  links had widened the scrolled column past the window so the messages were cut, not wrapped; the "Ignore …" tick boxes
+  wrap their text (`_wrapped_check`, the box's text in its `caption` property).
 
 ## 3. Layout of the repository
 
@@ -697,6 +1156,7 @@ UStack/
   AGENTS.md  README.md  requirements.txt  run_ustack.command  run_ustack.bat
   config/            materials.csv, rules.json, layers.json (lab configuration, see §5)
   docs/device_structures.md   research notes + citations for the 4 templates
+  citations/citations.txt     every paper / lab document cited or checked (templates, optics, methods)
   library/           user data (USTACK_HOME overrides): templates/ (lab templates), devices/<name>/
                      spec.json, images/, stage2/<step>/{<step>.gds,<step>_spec.json,<step>_report.md}
   tools/make_builtin_templates.py   regenerates ustack/data/templates/*.json (edit templates HERE)
@@ -706,6 +1166,10 @@ UStack/
   tools/make_bondpad_preset.py      writes the built-in bond-pad preset from the lab's session
   tools/registration_benchmark.py   alignment / flake location on the lab's session → docs/registration_benchmark.md
   tools/debris_training.py   contact sheets of candidates on the lab's images → labels (debris_labels.json) → data/debris_examples.json
+  tools/thickness_training.py fits the camera response / NA of the colour model on the lab's flake images → docs/thickness_training.md
+  tools/learn_graphene_designs.py measures the lab's MATTG batch 2 drawings → docs/mattg_design_report.md, ustack/data/gr_bottom_gate.json
+  tools/mattg_registration.py aligns the MATTG stage images to their chips → docs/mattg_registration.md
+  tools/learn_graphene_layouts.py the lab's labelled photos + MATTG2.pptx: layers identified, layouts vs the auto design → docs/mattg_layout_report.md
   docs/training/     overlays written by the two tools
   tests/             pytest; fixtures/make_fixtures.py builds a SYNTHETIC bond-pad GDS (not lab data)
   ustack/
@@ -722,20 +1186,28 @@ UStack/
                      segment_colors, marker squares, defect_candidates
     lab_designs.py   KLayout session reader (image px ↔ chip) and measurements of the lab's own GDS designs
     devices.py       rename / delete a saved device (folder + paths in its spec)
-    bondpads.py      bond-pad presets (GDS + role → layer, device site, pad lead tips); data/bondpads/ built in
+    bondpads.py      bond-pad presets (GDS + role → layer, device site, region, pad lead tips; multi-pattern files, the default,
+                     a device's own file); data/bondpads/ built in
     fingers.py       finger array: FingerParams (presets), FingerArray (local u/v frame), fit_finger_array,
                      contact_gate_comb, gate_contacts, electrodes (+ finger_terminals), check_pattern
     router.py        electrode router: A* on a grid round hard / soft obstacles, taut straight pieces, round joints
     debris.py        bubbles / cracks / stray flakes in the aligned images (candidates, features, k-NN on labelled examples)
+    optics.py        thin-film colour model of graphite / hBN on SiO2/Si (transfer matrix, NA cone, camera) → material + thickness
+    thickness.py     Check thickness of a traced flake, stray-flake material, the lab's material corrections (uses optics + imaging)
     cancel.py        per-thread stop request (Abort) polled by the auto design and the finger generators
     autolayout.py    Flake layout › Auto design: staged placement of the traced flakes (FFT correlation search, beam + backtracking)
+    lut.py           graphene LUT images: placed by the bright-field image of the same frame, the twisted region by a click, the stack outline
+    graphene_layers.py graphene layer count per pixel (light corrected), the cut pieces of one monolayer, monolayer borders + folds
+    autolayout_gr.py Auto design for graphene with metal gates: largest twisted region (any layer count), drop on the gate, hBN
     ebl_flow.py      Stage 2 workflow state (Flow/FlowStep in spec.stage2["flow"]), STEPS, present_layers,
                      twisted_region, design→chip projection of traced flakes, generate/check, export_step/export_merged
     registration.py  image ↔ chip alignment (low mag to the bond-pad GDS, chaining higher mags) and locating
                      traced flake outlines in an aligned image
     alignment.py     Similarity (px→chip µm, y flipped), fit_similarity (Umeyama), auto_align (RANSAC-like)
     gds_io.py        read_polygons (flattened), layers_in, lead_tips, write_gds (layers from config)
-    stage2.py        StepInputs, required_values, place_hall_bar, design_step, check_step, etch_plan, export_step
+    stage2.py        (classic step's core, UI removed 2026-11-23) StepInputs, place_hall_bar, design_step, assign_tips (used by the router)
+    ebl_steps.py     the EBL step kinds, a device's steps (DeviceSpec.ebl_steps), default_steps from the stack, metal parts without a step
+    gr_hallbar.py    graphene with metal gates: the 1D Hall bar fit (arms, top gate, lead), kept window, etches, contact terminals
     scene3d.py       Qt-free 3D scene (footprints + log-scaled heights) for the preview
     assistant.py     Claude Messages API call (urllib) or offline keyword parser → Draft
     app.py, __main__.py   entry point (`python -m ustack`)
@@ -754,10 +1226,12 @@ UStack/
       outline_window.py OutlineDialog (Stage 2 › Draw outline: a flake's chip outline over an aligned image)
       align_window.py AlignDialog (Stage 2 › Manual alignment: frame handles, auto scale, pick / fit pairs)
       debris_window.py DebrisDialog (each step card › Draw / edit… bubbles, cracks, stray flakes; corrections → training examples)
+      lut_window.py  LutDialog (graphene step cards › Twisted region on the LUT image…: find by click, draw, edit)
+      copytext.py    app-wide: wrapped labels / message boxes selectable, ⌘C and right-click Copy on every list
       issue_popup.py IssuePopup (an error's red circle: Close / Change rule… / Accept)
       auto_design_window.py AutoDesignDialog (Flake layout › Auto design…: options, background run, candidates, Apply)
       save_gds.py    SaveGdsDialog / ask_save_path (Export GDS…, Export to image…: the device's folder or another, the file name)
-      stage2_panel.py the classic graphene Hall-bar step (embedded in the Stage 2 tab)
+      ebl_steps_editor.py EBLStepsEditor (template editor) / EBLStepsDialog (Stage 2 › Edit steps…)
       canvas.py      QGraphicsView canvas in µm (y up): ImageItem, PolygonItem (editable), tools
       stack3d.py     QPainter 3D stack view (drag = rotate at any elevation — from below the layers are drawn top → bottom with
                      their bottom faces, side faces culled by sign(cos el); right/middle drag or trackpad two-finger scroll = move
@@ -991,13 +1465,27 @@ Wait ~400 ms after switching tabs (they cross-fade).
 
 `ustack/ui/style.py` is a copy of `AFM data viewer/afm_style.py` with a few edits: module docstring,
 ImportError text, `ASSET_DIR` (→ `ustack/assets`), settings key `("Uri Lab", "UStack")`, About text
-/ menu label, the `USTACK_PANELS` env var, a `redo` icon (mirrored `undo`) and the `addPoint` / `selectPoints` / `arrowDown` / `help` icons in `_SVG`. To pick up a newer UAnalysis style, copy the file
+/ menu label, the `USTACK_PANELS` env var, a `redo` icon (mirrored `undo`) and the `addPoint` / `selectPoints` / `arrowDown` / `help` / `scissors` icons in `_SVG`, and
+`setup_application` installs its three app-wide event filters once per application (`app._ustack_filters`; every call
+stacked three more — the full test suite slowed to hours and once crashed). To pick up a newer UAnalysis style, copy the file
 over and re-apply these edits. Use its widgets (`Card`, `Panel(kind=…)`, `button(...)`,
 `TabWidget`, `ComboBox`, `CheckBox`, `Slider`, `Banner`, `Pill`, `label(role=…)`) and call
 `widgets.modernize(root)` after building a panel (frames fields, adds combo chevrons). One navy
 accent, 3 px corners, 26 px control rows, title-case section titles, no shadows.
 
 ## 9. Known limitations / next steps
+
+- **Graphene 1D Hall bar (2026-12-07)**: no graphene outlines exist for the lab's MATTG devices, so the fit is validated only
+  against the lab's own Hall-bar squares (more arms fit there than the lab drew in stacks 1, 4). Arms have one width and a
+  uniform pitch (bent only round bubbles); the lab's electrodes widen away from the device, UStack's keep one width; the
+  board-etch check windows (the lab's small kept square marked "T") are not drawn; `stack.board_etch_keep_contains_device`
+  (approved: keep the whole graphene) contradicts this process — Check reads it as "keeps the whole Hall bar" (ask the lab).
+  The graphene auto design (2026-12-08) does not know where the lab actually dropped each stack on the gate (not in the
+  slides) and does not yet use the twisted region's quality (bubbles in the stack) — only its size and (2026-12-09) whether it
+  is monolayer. Layer counting (2026-12-09) is tuned on three 100x bright-field photos of graphene on 285 nm oxide
+  (`CAMERA_GAIN`); other objectives / cameras / oxides are untested; a flake that fills the whole field has no substrate to
+  fit the light on. Non-monolayer parts are used by the auto design only — Stage 2's twisted region (chip outlines) does not
+  subtract them yet.
 
 - **Finger array (v0.5)** reproduces the lab's design in its main lines (two columns, comb, gate
   contacts, electrodes) but simpler: one fan piece per finger ending in a short stub (the lab's fingers have one

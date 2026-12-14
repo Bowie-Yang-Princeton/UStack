@@ -10,7 +10,7 @@ from ..config import apply_answers
 from ..validation import apply_spec_answers, issue_parameters, validate_stage1
 from .dialogs import MissingFields
 from .style import Banner, Card, Dialog, QtCore, QtWidgets, TabWidget, button, clear_layout, label, scroll
-from .widgets import NumberField, buttons_row, modernize
+from .widgets import NumberField, RuleLinks, buttons_row, modernize
 
 Qt = QtCore.Qt
 SOURCE_TEXT = {"user": "yours", "auto": "Configure", "template": "template", "measured": "measured", "assistant": "assistant",
@@ -74,6 +74,9 @@ class ConfigureProblemsDialog(Dialog):
             card.layout.addWidget(msg)
             if issue.rule:
                 card.layout.addWidget(label(f"Lab rule {issue.rule} ({issue.rule_status or 'approved'}) — change it in Rules.", "hint", wrap=True))
+            links = RuleLinks(cfg)
+            if links.set_text(issue.message, [issue.rule]):
+                card.layout.addWidget(links)
             params = issue_parameters(spec, cfg, issue)
             for p in params:
                 card.layout.addLayout(self._param_row(p))

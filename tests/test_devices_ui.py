@@ -116,15 +116,6 @@ def test_new_windows(cfg, tmp_path):
     assert w.view3d.hidden == {s.uid for s in w.view3d.slabs} - {"GR"}
     page.show_all()
     assert not w.view3d.hidden
-    # Stage 2: View opens a window with the image (also after it is only on disk); the trash forgets it
-    p = w.stage2_panel
-    p.inputs.images["5x"] = str(png)
-    p.images.clear()
-    p.view_image("5x")
-    assert p._viewers and p._viewers[-1].isVisible()
-    p._viewers[-1].close()
-    p.remove_image("5x")
-    assert "5x" not in p.inputs.images and png.exists()     # a file outside the device folder is not deleted
     w.dirty = False
     w.close()
 
@@ -216,3 +207,89 @@ def test_stack_layer_list_rows_are_clickable(cfg):
     assert lst.hasMouseTracking() and "QListView::item:hover" in lst.styleSheet() and "QListView::item:selected" in lst.styleSheet()
     w.dirty = False
     w.close()
+
+
+def test_split_polygon_cuts_along_a_line():
+    from ustack import geometry as geo
+    sq = geo.rect(0, 0, 10, 10)
+    a, b = geo.split_polygon(sq, [(5, -1), (5, 11)])
+    assert geo.poly_area(a) == pytest.approx(50, abs=0.05) and geo.poly_area(b) == pytest.approx(50, abs=0.05)
+    assert len(geo.split_polygon(sq, [(5, 3), (5, 7)])) == 2          # ends inside: carried on through
+    assert len(geo.split_polygon(sq, [(20, 20), (30, 30)])) == 1      # nowhere near: not cut
+    big, small = geo.split_polygon(sq, [(-1, -1), (5, 5), (11, 0)])   # a bent cut
+    assert geo.poly_area(big) > geo.poly_area(small) > 20
+
+
+def test_trace_window_cut_gives_both_wse2_halves_one_image(cfg, tmp_path):
+    """Trace flake › Cut (user, 2026-11-22): one image holding both WSe2 halves of a twisted device, cut across in the
+    trace window; each half becomes a WSe2 layer's border, both with the same image; Trace all keeps them."""
+    from PyQt6.QtTest import QTest
+    from ustack.app import make_app
+    from ustack.ui.flake_images import CutDialog
+    from ustack.ui.main_window import MainWindow
+    from ustack.ui.style import QtCore, setup_application
+    Qt = QtCore.Qt
+    app = make_app()
+    setup_application(app)
+    w = MainWindow(cfg)
+    w.show()
+    spec = templates.new_device_from(templates.load_template("xu_tmd"), "Cut dev")
+    w.adopt_spec(spec, "new")
+    png = tmp_path / "wse2.png"
+    _flake_png(png)
+    page = w.flake_panel
+    page.objective.setCurrentIndex(page.objective.findData("100x"))
+    assert page.upload("TMD1", str(png))
+    page.trace("TMD1")
+    dlg = page.trace_dialog
+    t1 = w.spec.layer("TMD1")
+    assert t1.outline, "auto-traced on opening"
+    whole = abs(__import__("ustack.geometry", fromlist=["x"]).poly_area(t1.outline))
+    xs = [p[0] for p in t1.outline]
+    ys = [p[1] for p in t1.outline]
+    mid = (min(xs) + max(xs)) / 2
+    line = [(mid, max(ys) + 2), (mid, min(ys) - 2)]
+    # a line beside the flake does not cut it
+    assert not dlg.cut([(max(xs) + 5, 0), (max(xs) + 6, 1)], ["TMD1", "TMD2"])
+    assert "does not cut" in dlg.hint.text()
+    # the window: pieces go to this flake and the other WSe2 by default
+    pieces = page.cut_pieces("TMD1", line)
+    win = CutDialog(dlg, page, "TMD1", pieces)
+    assert win.targets() == ["TMD1", "TMD2"] and win.ok.isEnabled()
+    win._swap()
+    assert win.targets() == ["TMD2", "TMD1"]
+    win.combos[0].setCurrentIndex(win.combos[0].findData("TMD1"))
+    assert not win.ok.isEnabled() and "one piece" in win.problem.text()
+    win.reject()
+    # the cut itself
+    assert dlg.cut(line, ["TMD1", "TMD2"])
+    t1, t2 = w.spec.layer("TMD1"), w.spec.layer("TMD2")
+    from ustack import geometry as geo
+    a1, a2 = abs(geo.poly_area(t1.outline)), abs(geo.poly_area(t2.outline))
+    assert a1 + a2 == pytest.approx(whole, rel=0.01) and min(a1, a2) > 0.3 * whole
+    assert t2.image["path"] == t1.image["path"] and t2.image["um_per_px"] == t1.image["um_per_px"]
+    assert t2.image["trace"]["how"] == "cut" and t2.image["trace"]["from"] == "TMD1"
+    assert w.layer_image("TMD2") is not None
+    for l in (t1, t2):                                   # each centred on the design origin, as traced flakes are
+        cx, cy = geo.centroid(l.outline)
+        assert abs(cx) < 0.5 and abs(cy) < 0.5
+    # the trace window shows the other half dashed, in this image's frame
+    assert "piece:TMD2" in dlg.canvas.polys
+    (_, there), = dlg._siblings(t1)                       # mapped back, the halves lie side by side as cut
+    assert geo.area(geo.region(t1.outline) & geo.region(there)) < 0.01 * whole
+    assert geo.area(geo.region(t1.outline) + geo.region(there)) == pytest.approx(whole, rel=0.01)
+    # Trace all keeps the cut borders
+    before = [list(map(list, t1.outline)), list(map(list, t2.outline))]
+    page.trace_all()
+    assert [w.spec.layer("TMD1").outline, w.spec.layer("TMD2").outline] == before
+    # the cut tool on the canvas emits the line
+    got = []
+    dlg.canvas.cutDrawn.disconnect(dlg.cut)              # (the window would open, modal)
+    dlg.canvas.cutDrawn.connect(got.append)
+    dlg.tools["cut"].setChecked(True)
+    c = dlg.canvas
+    vp = lambda x, y: c.mapFromScene(QtCore.QPointF(x, y))          # noqa: E731
+    QTest.mouseClick(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, vp(0, 5))
+    QTest.mouseClick(c.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, vp(1, -5))
+    QTest.keyClick(c.viewport(), Qt.Key.Key_Return)
+    assert got and len(got[0]) == 2
