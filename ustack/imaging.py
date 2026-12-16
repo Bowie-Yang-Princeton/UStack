@@ -351,11 +351,16 @@ def flake_candidates(image: np.ndarray, prefer: str = "any", context: TraceConte
             c = float(np.median(contrast[labels == j]))
             score = math.sqrt(a / (h * w)) * math.exp(-(d / R) ** 2)
             x0, y0, ww, hh = stats[j, :4]
-            score *= 0.6 ** sum((x0 <= 1, y0 <= 1, x0 + ww >= w - 1, y0 + hh >= h - 1))
+            edges = sum((x0 <= 1, y0 <= 1, x0 + ww >= w - 1, y0 + hh >= h - 1))
+            score *= 0.6 ** edges
             if prefer == "faint":
                 score /= max(c, floor)
-            out.append({"seed": (x / f, y / f), "score": float(score), "area_px": float(a / (f * f)), "contrast": c})
-    out.sort(key=lambda d: -d["score"])
+            # widest where the field cuts it off: most of it lies outside the photo (tape glue, a neighbour) — taken only
+            # when nothing else is there (user, 2026-12-16: glue at a photo's edge was traced instead of the flake; a
+            # graphite strip running across the field is widest inside it and stays a candidate)
+            out.append({"seed": (x / f, y / f), "score": float(score), "area_px": float(a / (f * f)), "contrast": c,
+                        "edge": bool(x <= 2 or y <= 2 or x >= w - 3 or y >= h - 3)})
+    out.sort(key=lambda d: (d["edge"], -d["score"]))
     return out
 
 

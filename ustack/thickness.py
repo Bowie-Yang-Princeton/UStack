@@ -173,3 +173,71 @@ def load_material_examples() -> list[dict]:
         return json.loads(material_examples_path().read_text(encoding="utf-8")).get("examples", [])
     except (OSError, ValueError):
         return []
+
+
+# ====================================================================== a layer's border from its own image again
+def image_to_design(img: dict, poly_px) -> list[list[float]]:
+    """Image px → the layer's design µm through its image record (as ``ui.canvas.image_transform``)."""
+    import math
+    a = math.radians(img.get("angle_deg", 0.0))
+    s = float(img["um_per_px"])
+    c, sn = math.cos(a) * s, math.sin(a) * s
+    mx = -1.0 if img.get("mirror") else 1.0
+    tx, ty = img.get("x", 0.0), img.get("y", 0.0)
+    return [[c * mx * x + sn * y + tx, sn * mx * x - c * y + ty] for x, y in poly_px]
+
+
+def graphene_piece(spec, layer, image: np.ndarray, config: LabConfig, skip: int = 0):
+    """A graphene layer's own monolayer piece of its image (user, 2026-12-16: Auto trace on Graphene 2 picked a piece of glue
+    at the photo's edge — the monolayer is too faint for the colour tracer): the piece its last trace named (piece k of n,
+    when the image still holds n), else the one at its place among this material's layers (the cut pieces lie in order
+    along the flake), else the largest; ``skip`` steps on to the next. (Piece, k (1-based), n) or None (no piece)."""
+    from . import graphene_layers as gl
+    lm = graphene_map(image, (layer.image or {}).get("um_per_px"), config, spec)
+    cut, _rest = gl.find_pieces(lm)
+    if not cut:
+        return None
+    tr = (layer.image or {}).get("trace") or {}
+    n = len(cut)
+    if tr.get("piece") and tr.get("of") == n:
+        k = int(tr["piece"]) - 1
+    else:
+        same = [l.uid for l in spec.layers if l.material == layer.material and l.function == layer.function]
+        k = same.index(layer.uid) if layer.uid in same and same.index(layer.uid) < n else \
+            max(range(n), key=lambda i: cut[i].area_um2)
+    k = (k + skip) % n
+    return cut[k], k + 1, n
+
+
+def retrace_from_image(spec, layer, config: LabConfig, image: np.ndarray | None = None) -> tuple[list, dict] | None:
+    """The layer's border traced again from its own image as its trace record says (graphene: its monolayer piece; else the
+    flake at the recorded seed, else the best candidate), in the design frame where the image lies now: (outline, trace
+    record) or None (no image / nothing found)."""
+    img = layer.image or {}
+    if not img.get("path") or not img.get("um_per_px"):
+        return None
+    try:
+        arr = image if image is not None else imaging.load_image(img["path"])
+    except Exception:                                    # noqa: BLE001 - a missing file: nothing to trace
+        return None
+    tr = dict(img.get("trace") or {})
+    if is_graphene(layer):
+        try:
+            got = graphene_piece(spec, layer, arr, config)
+        except (ValueError, MissingValues):
+            got = None
+        if got is not None:
+            piece, k, n = got
+            tr.update({"how": "auto", "mode": "monolayer", "parts": piece.parts, "piece": k, "of": n})
+            return image_to_design(img, piece.border), tr
+    mode = tr.get("mode") if tr.get("mode") in imaging.TRACE_MODES else "flake"
+    try:
+        if tr.get("seed_px"):
+            poly = imaging.detect_flake(arr, tuple(tr["seed_px"]), mode=mode)
+        else:
+            poly, seed = imaging.auto_trace(arr, "any", mode)
+            tr["seed_px"] = [round(float(v), 1) for v in seed]
+    except ValueError:
+        return None
+    tr.update({"how": "auto", "mode": mode})
+    return image_to_design(img, poly), tr

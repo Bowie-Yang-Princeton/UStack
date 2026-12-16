@@ -483,6 +483,7 @@ class Canvas(QtWidgets.QGraphicsView):
     pointPicked = Signal(float, float)
     wandClicked = Signal(str, float, float)          # image key, px x, px y
     polygonDrawn = Signal(list)                       # list of (x, y) µm
+    deletePressed = Signal()                          # Delete / Backspace with no point selected: the window deletes the shape
     cutDrawn = Signal(list)                           # a cut line (cut tool): list of (x, y) µm, ≥ 2 points
     polygonEdited = Signal(str, list)                 # key, points
     imageMoved = Signal(str, float, float)            # key, dx, dy (µm)
@@ -562,6 +563,7 @@ class Canvas(QtWidgets.QGraphicsView):
         self.scene().setSceneRect(-1e6, -1e6, 2e6, 2e6)
         self.images, self.polys, self.overlays = {}, {}, []
         self._draft_item = None
+        self._snap_item = None
         self._draft = []
         self._ruler_items, self._ruler_start, self._ruler_done = [], None, False
 
@@ -1158,15 +1160,53 @@ class Canvas(QtWidgets.QGraphicsView):
         self.measured.emit(math.hypot(pos.x() - self._ruler_start.x(), pos.y() - self._ruler_start.y()))
 
     # ------------------------------------------------------------------ draft polygon (draw tool)
+    #: Drawing a polygon: the cursor this close (screen px) to its first point snaps onto it, and a click there closes the
+    #: outline (user, 2026-12-14: as in PowerPoint).
+    SNAP_CLOSE_PX = 10.0
+
     def _cancel_draft(self) -> None:
         self._draft = []
         if self._draft_item is not None and self._draft_item.scene():
             self.scene().removeItem(self._draft_item)
         self._draft_item = None
+        self._show_snap(False)
+
+    def _near_start(self, pos: QPointF | None) -> bool:
+        """The polygon being drawn has ≥ 3 points and ``pos`` (scene) is within ``SNAP_CLOSE_PX`` of its first one."""
+        if pos is None or self.tool != "draw" or len(self._draft) < 3:
+            return False
+        a = self.mapFromScene(QPointF(*self._draft[0]))
+        b = self.mapFromScene(pos)
+        return math.hypot(a.x() - b.x(), a.y() - b.y()) <= self.SNAP_CLOSE_PX
+
+    def _show_snap(self, on: bool) -> None:
+        """A ring round the first point while the cursor snaps onto it."""
+        item = getattr(self, "_snap_item", None)
+        if not on:
+            if item is not None and item.scene():
+                self.scene().removeItem(item)
+            self._snap_item = None
+            return
+        if item is None or not item.scene():
+            r = 7.0
+            item = QtWidgets.QGraphicsEllipseItem(-r, -r, 2 * r, 2 * r)
+            pen = QtGui.QPen(QtGui.QColor(PALETTE["accent"]), 2.0)
+            pen.setCosmetic(True)
+            item.setPen(pen)
+            item.setBrush(QtGui.QColor(255, 255, 255, 160))
+            item.setFlag(QtWidgets.QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations, True)
+            item.setZValue(501)
+            self.scene().addItem(item)
+            self._snap_item = item
+        item.setPos(QPointF(*self._draft[0]))
 
     def _update_draft(self, cursor: QPointF | None = None) -> None:
         if not self._draft:
             return
+        snap = self._near_start(cursor)
+        self._show_snap(snap)
+        if snap:
+            cursor = QPointF(*self._draft[0])
         path = QtGui.QPainterPath(QPointF(*self._draft[0]))
         for x, y in self._draft[1:]:
             path.lineTo(x, y)
@@ -1290,6 +1330,9 @@ class Canvas(QtWidgets.QGraphicsView):
                 self.wandClicked.emit(key, px, py)
             return
         if self.tool in ("draw", "cut"):
+            if self._near_start(pos):                      # a click on the first point closes the polygon
+                self.finish_draft()
+                return
             self._draft.append((pos.x(), pos.y()))
             self._update_draft()
             return
@@ -1531,8 +1574,12 @@ class Canvas(QtWidgets.QGraphicsView):
         super().mouseReleaseEvent(e)
 
     def keyPressEvent(self, e):  # noqa: N802 - Qt API
-        if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.active_poly in self.polys:
-            if self.delete_selected_vertices():
+        if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.tool not in ("draw", "cut"):
+            if self.active_poly in self.polys and self.selected_vertex_count():
+                self.delete_selected_vertices()
+                return
+            if self.active_poly in self.polys or self.multi:     # the selected shape(s): the window deletes them
+                self.deletePressed.emit()
                 return
         if e.matches(QtGui.QKeySequence.StandardKey.SelectAll) and self.active_poly in self.polys and self.tool in ("pointer", "select"):
             self.select_all_vertices()

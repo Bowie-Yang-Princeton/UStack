@@ -458,6 +458,16 @@ def adopt_identified(spec: DeviceSpec, flow: "Flow") -> bool:
             if st.twisted_how in ("", PLAN_HOW, "cleared", TWISTED_AUTO) or st.twisted_how.startswith("from "):
                 st.twisted_how = ""                 # the twisted region follows the actual layers (refresh_twisted)
             changed = True
+    # copies whose source outline is gone (cleared / deleted there, user 2026-12-16): gone too
+    for k in order:
+        st = flow.steps.get(k)
+        if st is None:
+            continue
+        for uid, info in list(st.located.items()):
+            if info.get("how") == IDENTIFIED_LATER and (found.get(uid) or (None,))[0] != info.get("at"):
+                st.located.pop(uid, None)
+                st.outlines.pop(uid, None)
+                changed = True
     return changed
 
 
@@ -2552,19 +2562,55 @@ def _follow_image(layer, old: Poly | None, new: Poly) -> None:
     layer.image = _image_after(layer.image, m, t)
 
 
-def sync_layout_from_chip(spec: DeviceSpec, flow: Flow) -> list[str]:
+#: ``spec.stage2[BEFORE_CHIP][uid]`` = a flake's traced border and its image's place before the chip shape replaced them
+#: (user, 2026-12-14: an outline drawn at a step, then deleted → the flake goes back to its own shape and planned place).
+BEFORE_CHIP = "before_chip"
+IMAGE_PLACE_KEYS = ("x", "y", "angle_deg", "mirror", "placed", "trace")
+
+
+def sync_layout_from_chip(spec: DeviceSpec, flow: Flow, config: LabConfig | None = None) -> list[str]:
     """Flakes found on the chip → their traced borders (Flake layout, Flake images, the Structure tab) take the shape and
     place they have on the chip, in the Flake-layout frame (user, 2026-11-20: overwrite with the identified shape). The
     image follows (it stays under the border). Returns the layers changed — the caller marks them as synced, so the
     change is not carried back onto the chip (it came from there)."""
     view = layout_view(spec, flow)
     changed = []
+    kept = spec.stage2.setdefault(BEFORE_CHIP, {}) if isinstance(spec.stage2, dict) else {}
+    # a flake no longer on the chip at any step (its outline drawn, then deleted): back to its own traced border and place
+    for uid in [u for u in kept if u not in view["fixed"]]:
+        rec, layer = kept.pop(uid), spec.layer(uid)
+        if layer is None or (layer.image or {}).get("trace", {}).get("how") not in ("chip", None):
+            continue                                       # traced again by hand since: that border stands
+        layer.outline = [list(map(float, q)) for q in rec["outline"]] if rec.get("outline") else None
+        if layer.image is not None:
+            for k in IMAGE_PLACE_KEYS:
+                if k in (rec.get("image") or {}):
+                    layer.image[k] = copy.deepcopy(rec["image"][k])
+                else:
+                    layer.image.pop(k, None)
+        changed.append(uid)
+    # … and one whose border the chip replaced before that was kept (no record): traced again from its own image
+    if config is not None:
+        from . import thickness
+        for layer in spec.layers[1:]:
+            if (layer.uid in view["fixed"] or layer.uid in kept
+                    or ((layer.image or {}).get("trace") or {}).get("how") != "chip"):
+                continue
+            got = thickness.retrace_from_image(spec, layer, config)
+            if got is None:
+                continue
+            layer.outline = [[float(x), float(y)] for x, y in got[0]]
+            layer.image["trace"] = got[1]
+            changed.append(layer.uid)
     for uid, polys in view["fixed"].items():
         layer = spec.layer(uid)
         new = max(polys, key=lambda q: abs(geo.poly_area(q)))
         old = layer.outline
         if old and len(old) == len(new) and np.allclose(np.asarray(old, float), np.asarray(new, float), atol=1e-6):
             continue
+        if uid not in kept:                                # the traced border and its image's place, before the chip's
+            kept[uid] = {"outline": [list(map(float, q)) for q in old] if old else None,
+                         "image": {k: copy.deepcopy(v) for k, v in (layer.image or {}).items() if k in IMAGE_PLACE_KEYS}}
         _follow_image(layer, old, new)
         layer.outline = [[float(x), float(y)] for x, y in new]
         if layer.image is not None:
@@ -2645,6 +2691,30 @@ def auto_chip_frame(spec: DeviceSpec, flow: "Flow | None") -> tuple[np.ndarray, 
         return None
     (a, b), (c, d), (tx, ty) = fr
     return np.array([[a, b], [c, d]], float), np.array([tx, ty], float)
+
+
+def _gr_plan_frames(spec: DeviceSpec, flow: "Flow", view: dict | None = None):
+    """(plan frame, current frame): Flake layout → chip as the graphene auto design planned it, and as the flakes on the
+    chip set it now (the plan's own while none is). None without a graphene plan."""
+    plan_fr = auto_chip_frame(spec, flow)
+    if plan_fr is None:
+        return None
+    view = view or layout_view(spec, flow)
+    return plan_fr, (view["frame"] if view.get("frame") is not None else plan_fr)
+
+
+def plan_to_view(spec: DeviceSpec, flow: "Flow", polys: list[Poly], view: dict | None = None) -> list[Poly]:
+    """The graphene auto design's metal (Flake-layout frame as planned) where it goes now (user, 2026-12-16: the bottom gate
+    always aligned with the top gate). The plan sits on the bottom gate: through the plan's frame onto the chip, then back
+    through the frame the flakes on the chip set — when the stack was found turned or shifted against the plan, the planned
+    top gate, arms and etches follow the real bottom gate (they are written after the drop, on it)."""
+    fr = _gr_plan_frames(spec, flow, view)
+    if fr is None or not polys:
+        return polys
+    (pm, pt), cur = fr
+    if np.allclose(pm, cur[0], atol=1e-9) and np.allclose(pt, cur[1], atol=1e-6):
+        return polys
+    return [to_layout(cur, [(float(x), float(y)) for x, y in np.asarray(q, float) @ pm.T + pt]) for q in polys]
 
 
 def _pattern_layer(layer, flow: "Flow | None"):
@@ -2731,6 +2801,8 @@ def layout_patterns(spec: DeviceSpec, flow: Flow, view: dict | None = None,
                         sources[layer.uid] = "stage2"
             continue
         polys = auto_plan_polys(plan, layer.function)
+        if plan and plan.get("gr"):
+            polys = plan_to_view(spec, flow, polys, view)
         if polys:
             out[layer.uid] = polys
             if sources is not None:
@@ -2783,30 +2855,35 @@ def etch_patterns(spec: DeviceSpec, flow: Flow, view: dict | None = None, config
             if frame is not None:
                 mask, src = [to_layout(frame, q) for q in raw], "stage2"
         if not mask and gr:
-            mask, src = _planned_etch(spec, k, gr, view, config), "plan"
+            mask, src = _planned_etch(spec, flow, k, gr, view, config), "plan"
         if mask:
-            out.append({"step": k, "name": STEPS[k].name, "mask": mask, "source": src})
+            e = {"step": k, "name": STEPS[k].name, "mask": mask, "source": src}
+            if src == "plan" and k == "board_etch":        # what it keeps: nothing else of the stack is left after it
+                e["keep"] = _planned_kept(spec, flow, gr, view, config) or plan_to_view(spec, flow, [
+                    [(float(x), float(y)) for x, y in q] for q in ((gr.get("metal") or {}).get("kept") or []) if len(q) >= 3], view)
+            out.append(e)
     return out
 
 
-def _planned_etch(spec: DeviceSpec, key: str, gr: dict, view: dict, config: LabConfig | None) -> list[Poly]:
-    """The exposure of etch step ``key`` as the graphene auto design planned it (Flake-layout frame), or []."""
+def _planned_etch(spec: DeviceSpec, flow: Flow, key: str, gr: dict, view: dict, config: LabConfig | None) -> list[Poly]:
+    """The exposure of etch step ``key`` as the graphene auto design planned it (Flake-layout frame, on the real bottom
+    gate: ``plan_to_view``), or []."""
     metal = gr.get("metal") or {}
-    P = lambda v: [[(float(x), float(y)) for x, y in poly] for poly in (v or []) if len(poly) >= 3]   # noqa: E731
+    P = lambda v: plan_to_view(spec, flow, [[(float(x), float(y)) for x, y in poly] for poly in (v or []) if len(poly) >= 3],   # noqa: E731
+                               view)
+    frames = _gr_plan_frames(spec, flow, view)
     if key == "stack_etch":
         got = P(metal.get("hallbar_etch"))
-        if got or config is None or not gr.get("layout") or not gr.get("chip_frame"):
+        if got or config is None or not gr.get("layout") or frames is None:
             return got
         try:                                            # a plan applied before 2026-12-10: rebuilt from its Hall bar
             lay = gh.GrLayout.from_json(gr["layout"])
             gp = gh.GrParams.from_config(config)
-            (a, b), (c, d), (tx, ty) = gr["chip_frame"]
-            fr = (np.array([[a, b], [c, d]], float), np.array([tx, ty], float))
-            return [to_layout(fr, q) for q in lay.frame.polys_chip(gh.hallbar_etch(lay, gp))]
+            return [to_layout(frames[1], q) for q in lay.frame.polys_chip(gh.hallbar_etch(lay, gp))]
         except (MissingValues, KeyError, TypeError, ValueError):
             return []
     if key == "board_etch":
-        kept = P(metal.get("kept"))
+        kept = _planned_kept(spec, flow, gr, view, config) or P(metal.get("kept"))
         if not kept:
             return []
         present = set(present_layers(spec, key))
@@ -2823,6 +2900,41 @@ def _planned_etch(spec: DeviceSpec, key: str, gr: dict, view: dict, config: LabC
             reg = geo.sized(reg, float(over))
         return geo.to_polys(reg - geo.regions(kept).merged())
     return []
+
+
+def _planned_kept(spec: DeviceSpec, flow: Flow, gr: dict, view: dict, config: LabConfig | None) -> list[Poly]:
+    """The window the planned board etch keeps (Flake-layout frame), rebuilt from the plan's Hall bar with the strip round
+    the top-gate lead ending where it leaves the graphene as it lies now (``gh.kept_end_for``; plans before 2026-12-14 kept
+    it on ``gr.tg_exit_clearance_um`` past every graphene nearby). [] when it cannot be rebuilt (the stored window is used)."""
+    frames = _gr_plan_frames(spec, flow, view)
+    if config is None or not gr.get("layout") or frames is None:
+        return []
+    fr = frames[1]                                     # the Hall bar lies on the chip's bottom gate: chip ↔ layout as now
+    try:
+        lay = gh.GrLayout.from_json(gr["layout"])
+        gp = gh.GrParams.from_config(config)
+    except (MissingValues, KeyError, TypeError, ValueError):
+        return []
+    graphene = []
+    for layer in spec.layers:
+        if layer.function != "device_layer":
+            continue
+        polys = view["fixed"].get(layer.uid) or ([[tuple(q) for q in layer.outline]] if layer.outline else [])
+        graphene += [[(float(x), float(y)) for x, y in np.asarray(q, float) @ fr[0].T + fr[1]] for q in polys]
+    end = gh.kept_end_for(lay, graphene, gp)
+    if end is not None:
+        lay.kept_end = end
+    return [to_layout(fr, q) for q in lay.frame.polys_chip(gh.kept_region(lay, gp))]
+
+
+def _solid(reg) -> list[Poly]:
+    """``reg``'s pieces without the slivers a boolean leaves along shared edges (narrower than 20 nm)."""
+    keep = kdb.Region()
+    for poly in reg.each_merged():
+        r = kdb.Region(poly)
+        if not geo.sized(r, -0.01).is_empty():
+            keep.insert(poly)
+    return geo.to_polys(keep)
 
 
 def etched_footprints(spec: DeviceSpec, flakes: dict[str, list[Poly]], pats: dict[str, list[Poly]],
@@ -2842,7 +2954,10 @@ def etched_footprints(spec: DeviceSpec, flakes: dict[str, list[Poly]], pats: dic
             guard = [q for u2, ps in pats.items() if u2 in present and spec.layer(u2) is not None
                      and spec.layers.index(spec.layer(u2)) > idx and ebl_steps._metal_part(spec.layer(u2)) for q in ps]
             cut = (mask - geo.regions(guard).merged()) if guard else mask
-            out[uid] = geo.to_polys(geo.regions(polys).merged() - cut)
+            left = geo.regions(polys).merged() - cut
+            if e.get("keep"):                              # the board etch: only its kept window is left of the stack
+                left = left & (geo.regions(e["keep"]).merged() + geo.regions(guard).merged())
+            out[uid] = _solid(left)
     return out
 
 
@@ -2881,7 +2996,8 @@ def structure_footprints(spec: DeviceSpec, flow: Flow, etched: bool = False,
                                                   + auto_plan_polys(plan, "contact_gate")).merged())
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
     elif plan and plan.get("gr") and (plan["gr"].get("metal") or {}).get("arms"):
-        bx0, by0, bx1, by1 = geo.bbox(geo.regions([[tuple(q) for q in p] for p in plan["gr"]["metal"]["arms"]]).merged())
+        bx0, by0, bx1, by1 = geo.bbox(geo.regions(plan_to_view(spec, flow, [[tuple(q) for q in p] for p in plan["gr"]["metal"]["arms"]],
+                                                            view)).merged())
         cx, cy = (bx0 + bx1) / 2, (by0 + by1) / 2
     else:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2

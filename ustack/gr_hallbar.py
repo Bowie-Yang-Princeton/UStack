@@ -681,7 +681,8 @@ def plan_top_gate(lay: GrLayout, graphene: list[Poly], p: GrParams, bg_polys: li
                 for x, y in poly:
                     s_out = max(s_out, (x - p2[0]) * dirv[0] + (y - p2[1]) * dirv[1])
             s_out += half
-        far = (p2[0] + s_out * dirv[0], p2[1] + s_out * dirv[1])
+        s_kept = _strip_out(gr_loc, p2, dirv, lw + 2 * p.kept_around_lead) + p.kept_around_lead
+        far = (p2[0] + s_kept * dirv[0], p2[1] + s_kept * dirv[1])
         ext = max(s_out, 0.0) + p.tg_contact_overlap + p.spacing
         end = (p2[0] + ext * dirv[0], p2[1] + ext * dirv[1])
         path = [start, p1, p2, end]
@@ -700,10 +701,41 @@ def plan_top_gate(lay: GrLayout, graphene: list[Poly], p: GrParams, bg_polys: li
                          f"{p.tg_lead_exit_deg:g}° off the bottom gate (gr.tg_lead_exit_deg), then runs on turned "
                          f"{p.tg_lead_diverge_deg:g}° away from it (gr.tg_lead_diverge_deg) until it is {p.tg_exit_clearance:g} µm "
                          f"out of the graphene (gr.tg_exit_clearance_um): {length:.1f} µm long; the board etch keeps the stack under "
-                         "it up to there, so it never climbs a graphene edge.")
+                         "it until it has left the graphene (+ gr.kept_around_tg_lead_um), so it never climbs a graphene edge.")
     else:
         lay.notes.append("Top-gate lead: no graphene layer located — it ends just past the bottom gate; locate the graphene "
                          "layers so it runs out of them before it leaves the stack.")
+
+
+def _strip_out(gr_loc: kdb.Region, p2, dirv, width: float) -> float:
+    """How far along ``dirv`` from ``p2`` a strip ``width`` wide (the kept strip round the lead) still has graphene under
+    it (0 when none past ``p2``). The kept strip ends there + ``gr.kept_around_tg_lead_um`` (user, 2026-12-14: before, it
+    ran on until the lead was ``gr.tg_exit_clearance_um`` out of every graphene in a band that wide — a thin hBN strip
+    tens of µm long left by the board etch, far from the device)."""
+    if gr_loc.is_empty():
+        return 0.0
+    g = gr_loc & _flat_wire([p2, (p2[0] + 1000 * dirv[0], p2[1] + 1000 * dirv[1])], width)
+    s = 0.0
+    for poly in geo.to_polys(g):
+        for x, y in poly:
+            s = max(s, (x - p2[0]) * dirv[0] + (y - p2[1]) * dirv[1])
+    return s
+
+
+def kept_end_for(lay: GrLayout, graphene: list[Poly], p: GrParams) -> float | None:
+    """The local u where the kept strip round ``lay``'s lead ends for these graphene outlines (chip frame), by the rule of
+    :func:`plan_top_gate` — for a layout planned before 2026-12-14 (its strip ran on far past the graphene). None without a
+    lead."""
+    if len(lay.lead) < 3:
+        return None
+    p2, end = lay.lead[2], lay.lead[-1]
+    L = math.dist(p2, end)
+    if L < 1e-9:
+        return None
+    dirv = ((end[0] - p2[0]) / L, (end[1] - p2[1]) / L)
+    gr_loc = lay.frame.reg_local(graphene) if graphene else kdb.Region()
+    s = min(_strip_out(gr_loc, p2, dirv, p.tg_lead_width + 2 * p.kept_around_lead) + p.kept_around_lead, L)
+    return p2[0] + s * dirv[0]
 
 
 def _cut_at_u(path, u_end, d) -> list:
@@ -749,8 +781,8 @@ def hallbar_square(lay: GrLayout, p: GrParams) -> kdb.Region:
 
 
 def lead_strip(lay: GrLayout, p: GrParams) -> kdb.Region:
-    """The strip round the top-gate lead (``gr.kept_around_tg_lead_um`` each side) from the gate body to where the lead is
-    ``gr.tg_exit_clearance_um`` out of the graphene (local frame); empty without a lead."""
+    """The strip round the top-gate lead (``gr.kept_around_tg_lead_um`` each side) from the gate body until the strip has
+    left the graphene, + ``gr.kept_around_tg_lead_um`` (local frame); empty without a lead."""
     if not lay.lead:
         return kdb.Region()
     pts = _cut_at_u(lay.lead, lay.kept_end, lay.lead_dir)

@@ -2959,9 +2959,39 @@ class Banner(QtWidgets.QLabel):
             repolish(self)
 
 
+class InfoIcon(QtWidgets.QLabel):
+    """A small ⓘ next to a section title (UStack, user 2026-12-14): the section's description, shown in a text box while
+    the mouse is on it, instead of a paragraph under the title."""
+
+    SIZE = 14
+
+    def __init__(self, text: str, parent: QtWidgets.QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.set_text(text)
+        self.setFixedSize(self.SIZE + 4, self.SIZE + 4)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        self.setPixmap(icon_pixmap("info", PALETTE["faint"], self.SIZE))
+        self.setProperty("no_copy", True)
+
+    def set_text(self, text: str) -> None:
+        import html
+        self.description = text or ""
+        # rich text: Qt wraps it into a box instead of one long line
+        self.setToolTip("<qt>" + html.escape(self.description).replace("\n", "<br>") + "</qt>")
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        QtWidgets.QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), self.toolTip(), self)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        QtWidgets.QToolTip.hideText()
+        super().leaveEvent(event)
+
+
 class Card(Panel):
-    """Settings section with a title row; ``layout`` receives the body widgets. A ``hint`` becomes
-    the title's tooltip (no ⓘ glyph)."""
+    """Settings section with a title row; ``layout`` receives the body widgets. A ``hint`` is shown by a small ⓘ next to
+    the title (its text in a box while the mouse is on it; UStack, user 2026-12-14)."""
 
     def __init__(self, title: str, hint: str | None = None, trailing: QtWidgets.QWidget | None = None) -> None:
         super().__init__(kind="section")
@@ -2976,8 +3006,10 @@ class Card(Panel):
         heading.setSpacing(6)
         self.title_label = label(title, "cardTitle")
         heading.addWidget(self.title_label)
+        self.info = None
         if hint:
-            self.title_label.setToolTip(hint)
+            self.info = InfoIcon(hint)
+            heading.addWidget(self.info)
         heading.addStretch()
         if trailing is not None:
             heading.addWidget(trailing)

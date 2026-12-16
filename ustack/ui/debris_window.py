@@ -82,6 +82,7 @@ class DebrisDialog(Dialog):
         self.body.addLayout(foot)
         c.polygonEdited.connect(self._edited)
         c.polygonDrawn.connect(self._drawn)
+        c.deletePressed.connect(self.delete_selected)                 # Delete / Backspace: the chosen feature(s)
         c.polygonSelected.connect(self._selected)
         c.message.connect(self.hint.setText)
         c.cursorMoved.connect(lambda x, y: self.info.setText(f"x {x:8.2f} µm   y {y:8.2f} µm"))

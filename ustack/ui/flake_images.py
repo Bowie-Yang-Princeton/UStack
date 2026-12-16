@@ -468,6 +468,21 @@ class FlakeImagesPanel(QtWidgets.QWidget):
             return False
         faint = prefers_faint(self.app.config, layer)
         self._skip[uid] = self._skip.get(uid, 0) + 1 if nxt else 0
+        if thickness.is_graphene(layer):
+            # graphene (user, 2026-12-16): a monolayer is too faint for the colour tracer (it took a piece of glue at the
+            # photo's edge) — its own monolayer piece of the image, Next candidate the next piece
+            try:
+                got = thickness.graphene_piece(self.app.spec, layer, arr, self.app.config, self._skip[uid])
+            except (ValueError, MissingValues):
+                got = None
+            if got is not None:
+                piece, k, n = got
+                self._set_outline(layer, self._to_design(layer, piece.border), "auto", "monolayer")
+                layer.image["trace"].update({"parts": piece.parts, "piece": k, "of": n})
+                if refresh:
+                    self._done(layer, f"{layer.label}: border = monolayer piece {k} of {n} of its image ({piece.text()})."
+                               + (" Next candidate for another piece." if n > 1 else ""))
+                return True
         try:
             poly, seed = imaging.auto_trace(arr, "faint" if faint else "any", mode, ctx, self._skip[uid])
         except ValueError as exc:

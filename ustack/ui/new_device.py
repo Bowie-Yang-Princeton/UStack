@@ -56,7 +56,7 @@ class NewDeviceDialog(Dialog):
         self.edit_lay.addWidget(self.edit_title)
         self.edit_lay.addWidget(label("Adjust the layers (add, remove, drag to reorder, material, function …), the structure rules, "
                                       "contacts and source / drain style for this device. The template itself is not changed "
-                                      "unless you save the edit as a lab template.", "muted", wrap=True))
+                                      "unless you save the edit as a lab template.", "hint", wrap=True))
         self.steps.addWidget(self.edit_page)
         self.editor = None                           # TemplateEditor of the chosen template (made on Edit Template)
         self._edit_path: str | None = None

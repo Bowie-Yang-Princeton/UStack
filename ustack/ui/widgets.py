@@ -59,6 +59,69 @@ def modernize(root: QtWidgets.QWidget) -> None:
         if isinstance(row, CheckBox):
             row.setFixedHeight(H_CONTROL)
     frame_fields(root)
+    fold_descriptions(root)
+
+
+#: Label roles that are a section's description (static text): folded into the title's ⓘ by ``fold_descriptions``.
+DESCRIPTION_ROLES = ("hint", "description")
+
+
+def fold_descriptions(root: QtWidgets.QWidget) -> int:
+    """Every wrapped description right under a section title (a ``cardTitle`` label followed in its layout by a wrapped
+    label of a ``DESCRIPTION_ROLES`` role) becomes a small ⓘ next to the title, its text shown in a box while the mouse is
+    on it (user, 2026-12-14: "keep the long wordy descriptions as a small information icon next to the title"). The
+    label is hidden, not deleted (code may still hold it). Returns how many were folded."""
+    from .style import InfoIcon
+    done = 0
+    own = QtWidgets.QWidget.layout(root)                 # (a Card's ``layout`` attribute is its body, not this method)
+    layouts = ([own] if own is not None else []) + root.findChildren(QtWidgets.QLayout)
+    seen = set()
+    for lay in layouts:
+        if lay is None or id(lay) in seen or not isinstance(lay, QtWidgets.QBoxLayout):
+            continue
+        seen.add(id(lay))
+        if lay.direction() not in (QtWidgets.QBoxLayout.Direction.TopToBottom, QtWidgets.QBoxLayout.Direction.BottomToTop):
+            continue
+        items = [lay.itemAt(i).widget() for i in range(lay.count())]
+        for title, desc in zip(items, items[1:]):
+            if not (isinstance(title, QtWidgets.QLabel) and title.property("role") == "cardTitle"
+                    and isinstance(desc, QtWidgets.QLabel) and desc.property("role") in DESCRIPTION_ROLES
+                    and desc.wordWrap() and desc.text().strip() and not desc.isHidden()
+                    and not getattr(title, "_info", None)):
+                continue
+            row_w = QtWidgets.QWidget()
+            h = QtWidgets.QHBoxLayout(row_w)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(6)
+            lay.replaceWidget(title, row_w)
+            h.addWidget(title)
+            title._info = InfoIcon(desc.text())
+            h.addWidget(title._info)
+            h.addStretch(1)
+            desc.setVisible(False)
+            desc.setProperty("folded", True)
+            done += 1
+    # a card whose body starts with its description: into the card's own ⓘ
+    from .style import Card
+    for card in ([root] if isinstance(root, Card) else []) + root.findChildren(Card):
+        first = next((card.layout.itemAt(i).widget() for i in range(card.layout.count())
+                      if card.layout.itemAt(i).widget() is not None), None)
+        if not (isinstance(first, QtWidgets.QLabel) and first.property("role") in DESCRIPTION_ROLES and first.wordWrap()
+                and first.text().strip() and not first.isHidden()):
+            continue
+        if card.info is None:
+            outer = QtWidgets.QWidget.layout(card)          # (``card.layout`` is the body; the title row is the first item)
+            heading = outer.itemAt(0).layout() if outer is not None and outer.count() else None
+            if heading is None:
+                continue
+            card.info = InfoIcon(first.text())
+            heading.insertWidget(heading.indexOf(card.title_label) + 1, card.info)
+        else:
+            card.info.set_text(card.info.description + "\n\n" + first.text())
+        first.setVisible(False)
+        first.setProperty("folded", True)
+        done += 1
+    return done
 
 
 def coord_label(sample: str = "chip x -00000.00 µm   y -00000.00 µm") -> QtWidgets.QLabel:

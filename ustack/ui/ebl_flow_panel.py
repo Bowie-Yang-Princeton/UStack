@@ -25,6 +25,7 @@ from .. import ebl_steps
 from .. import geometry as geo
 from .. import imaging
 from .. import lut as lutmod
+from .. import thickness
 from ..alignment import Similarity, fit_similarity
 from .. import bondpads as bpads
 from ..bondpads import ROLES, BondPads, list_presets, save_preset
@@ -204,7 +205,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
     def _sync_layout(self) -> list[str]:
         """Flakes found on the chip → their traced borders take the chip shape and place (Flake layout, Flake images,
         the 3D stack). Marked as synced: the change came from the chip, it is not carried back."""
-        changed = ef.sync_layout_from_chip(self.app.spec, self.flow)
+        changed = ef.sync_layout_from_chip(self.app.spec, self.flow, self.app.config)
         for uid in changed:
             self.app.outline_synced(uid)
         if changed:
@@ -573,7 +574,6 @@ class EBLFlowPanel(QtWidgets.QWidget):
         body.setSpacing(8)
         card.layout.addWidget(inner)
         on = lambda fn, *a: self._on(k, fn, *a)
-        body.addWidget(label(kind.blurb, "muted", wrap=True))
         # images … bubbles: in a box of their own, hidden for a step written on the bare chip (user, 2026-12-09: the metal
         # bottom gate needs no image — it is drawn on the bond-pad pattern)
         bare = k in BARE_CHIP_STEPS
@@ -610,6 +610,9 @@ class EBLFlowPanel(QtWidgets.QWidget):
                                           "pairs of points and fit them")))
         w["align_banner"] = Banner(self._align_text(k), "ok" if st.transforms else "neutral")
         body.addWidget(w["align_banner"])
+        # graphene: the LUT image, placed on the aligned images, before the flakes are located on it (user, 2026-12-14)
+        if self._needs_lut(k):
+            self._lut_section(k, st, body, w)
         # flakes
         body.addWidget(label("Flakes On The Chip", "cardTitle"))
         fl = clickable_rows(QtWidgets.QTreeWidget())
@@ -640,7 +643,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
         # bubbles, cracks, stray flakes: found after the flakes are located; the pattern keeps off them (user, 2026-11-20)
         body.addWidget(label("Bubbles, Cracks And Stray Flakes", "cardTitle"))
         body.addWidget(label(DEBRIS_HINTS.get(k, "Found in this step's aligned images after the flakes are located; the pattern "
-                                                 "drawn here should keep off them."), "muted", wrap=True))
+                                                 "drawn here should keep off them."), "hint", wrap=True))
         body.addWidget(label(self._debris_text(k), "faint", wrap=True))
         body.addLayout(buttons_row(button("Find", on(self.find_debris), "primary",
                                           "Look for bubbles, cracks and folds on the stack, stray flakes and particles round it, in "
@@ -657,7 +660,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
             body.addWidget(label("Bond-Pad Leads", "cardTitle"))
             body.addWidget(label("After the bubbles and stray flakes: the 5x image's stray flakes over the whole bond-pad region, "
                                  "graphite (red) / hBN (blue) / other (green) from their colour. Two leads joined by graphite are "
-                                 "shorted: neither is used.", "muted", wrap=True))
+                                 "shorted: neither is used.", "hint", wrap=True))
             try:
                 txt, enough = ef.leads_text(self.flow, k, self.bondpads(), self.app.config, self.app.spec)
             except Exception as exc:                     # noqa: BLE001 - the card must still build
@@ -687,7 +690,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
                       else "each column as long as the bottom hBN allows (the distance from its boundary is asked on Generate)")
             body.addWidget(label(f"Finger {p.width:g} µm, pitch {p.pitch:g} µm, gap {p.gap:g} µm, {p.min_overlap:g} µm of each tip on "
                                  f"the twisted region; straight {p.straight:g} µm then fanned out ({p.far_pitch:g} µm pitch at {p.length:g} µm, wider on longer fingers; the far ends of a column on one line); {length} "
-                                 f"(without a located bottom hBN: {p.length:g} µm).", "muted", wrap=True))
+                                 f"(without a located bottom hBN: {p.length:g} µm).", "hint", wrap=True))
             w["fixed_angle"] = NumberField(st.fixed_angle, "auto", 80)
             w["fixed_angle"].valueEdited.connect(lambda v, s_=st: (setattr(s_, "fixed_angle", v), self._store()))
             w["max_pairs"] = NumberField(st.max_pairs, "all that fit", 80, 0)
@@ -704,7 +707,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
             fitted = (" Now: " + ", ".join(f"{c} {v:.2f} µm" for c, v in teeth.items()) + ".") if teeth else ""
             body.addWidget(label(f"One tooth per finger from its tip; the bus ({p.cg_bus_width:g} µm wide, {p.cg_bus_extension:g} µm past "
                                  f"the outer tooth) runs {gap} from the WSe2 (TMD), so each column's teeth are as short as that "
-                                 f"allows ({p.cg_tooth:g} µm without a located TMD).{fitted}", "muted", wrap=True))
+                                 f"allows ({p.cg_tooth:g} µm without a located TMD).{fitted}", "hint", wrap=True))
         body.addLayout(buttons_row(button("Preset dimensions…", on(self.edit_presets), None, "Finger, contact-gate and electrode "
                                           "presets (Edit preset dimensions)")))
         # run
@@ -740,8 +743,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
 
     def _gr_plan_section(self, k: str, st, body, w) -> None:
         """Graphene metal-gate workflow (user, 2026-12-07): the Hall-bar plan — arms, top gate, kept window — fitted at the first
-        of these steps generated and used by the others."""
-        self._lut_section(k, st, body, w)
+        of these steps generated and used by the others (the LUT image and the twisted region: above, before the flakes)."""
         body.addWidget(label("Hall-Bar Plan", "cardTitle"))
         owner = ef.gr_plan_owner(self.flow, k)
         lay = ef.gr_layout(self.flow, k)
@@ -755,21 +757,40 @@ class EBLFlowPanel(QtWidgets.QWidget):
             txt = (f"{len(lay.probes)} probe arms + source and drain, top gate {b - a:.2f} µm wide"
                    + (f" — fitted at {ef.STEPS[owner].name}" + ("" if owner == k else "; Generate there to fit it again") if owner else "")
                    + ". Dashed on the canvas (Layers › Hall-bar plan).")
-        body.addWidget(label(txt, "muted", wrap=True))
+        body.addWidget(label(txt, "hint" if lay is None else "muted", wrap=True))
         if owner in (None, k):
             w["max_pairs"] = NumberField(st.max_pairs, "all that fit", 80, 0)
             w["max_pairs"].valueEdited.connect(lambda v, s_=st: (setattr(s_, "max_pairs", int(v) if v else None), self._store()))
             body.addLayout(row("Arms at most", w["max_pairs"], width=110))
 
     # ------------------------------------------------------------------ graphene: the LUT image and the twisted region
+    def _graphene_here(self, k: str) -> list:
+        """The graphene layers on the chip at step ``k`` (they barely show in bright field: located on the LUT image)."""
+        spec = self.app.spec
+        if spec is None:
+            return []
+        present = set(ef.present_layers(spec, k))
+        return [l for l in spec.layers if l.uid in present and thickness.is_graphene(l)]
+
+    def _plans_on_lut(self, k: str) -> bool:
+        """A graphene metal-gate plan step: the twisted region is found / drawn on the LUT image."""
+        return ef.gr_mode(self.flow) and k in ebl_steps.GR_PLAN_STEPS and k not in ("contacts", "electrodes")
+
+    def _needs_lut(self, k: str) -> bool:
+        """The LUT section shows on a step with a graphene layer on the chip (TMD devices never need it)."""
+        return k not in BARE_CHIP_STEPS and (bool(self._graphene_here(k)) or self._plans_on_lut(k))
+
     def _lut_section(self, k: str, st, body, w) -> None:
-        """Graphene (user, 2026-12-09): the layers of a finished stack can rarely be told apart, the LUT image shows them as
-        shades — load it, then find or draw the twisted region on it. No layer needs to be located."""
-        body.addWidget(label("Twisted Region From The LUT Image", "cardTitle"))
-        body.addWidget(label("The graphene layers of a finished stack are hard to tell apart; the LUT image (50x or 100x, taken "
-                             "where this step's bright-field image of that objective was) shows them as shades. Load it, then "
-                             "find the twisted region with a click or draw it: the Hall bar is fitted on it, no layer needs to "
-                             "be located.", "hint", wrap=True))
+        """Graphene (user, 2026-12-09 / 14): the graphene layers barely show in the bright-field images; the LUT image shows
+        them as shades. Placed on this step's aligned images, then Locate flakes finds the graphene layers on it; on a plan
+        step the twisted region is also found or drawn on it."""
+        plan = self._plans_on_lut(k)
+        body.addWidget(label("LUT Image", "cardTitle"))
+        body.addWidget(label("Graphene barely shows in the bright-field images: Locate flakes finds the graphene layers on this "
+                             "step's LUT image (50x or 100x, taken where the bright-field image of that objective was). Load it "
+                             "after aligning the images above: it is placed on them."
+                             + (" The twisted region can also be found on it with a click, or drawn: the Hall bar is fitted on "
+                                "it." if plan else ""), "hint", wrap=True))
         lut_rec = st.lut or {}
         combo = ComboBox()
         for o in lutmod.LUT_OBJECTIVES:
@@ -788,12 +809,15 @@ class EBLFlowPanel(QtWidgets.QWidget):
                                   "Open the LUT image in its own window"), t, width=44))
         body.addLayout(row("", name, width=44))
         body.addWidget(label(self._lut_text(k), "faint", wrap=True))
-        body.addLayout(buttons_row(
-            button("Twisted region on the LUT image…", lambda _=False, key=k: self._on(key, self.open_lut_window)(),
-                   "primary" if lut_rec.get("path") else None, "Find the twisted region with a click (Shift-click adds a piece, "
-                   "e.g. across the bottom gate) or draw it, on the LUT image placed on the chip"),
-            button("Place again", lambda _=False, key=k: self._on(key, self.place_lut)(), None,
-                   "Place the LUT image on the chip again from this step's aligned images")))
+        again = button("Place again", lambda _=False, key=k: self._on(key, self.place_lut)(), None,
+                       "Place the LUT image on the chip again from this step's aligned images")
+        if plan:
+            body.addLayout(buttons_row(
+                button("Twisted region on the LUT image…", lambda _=False, key=k: self._on(key, self.open_lut_window)(),
+                       "primary" if lut_rec.get("path") else None, "Find the twisted region with a click (Shift-click adds a piece, e.g. across the bottom gate) or "
+                       "draw it, on the LUT image placed on the chip"), again))
+        else:
+            body.addLayout(buttons_row(again))
 
     def _lut_text(self, k: str) -> str:
         st = self.flow.step(k)
@@ -807,7 +831,9 @@ class EBLFlowPanel(QtWidgets.QWidget):
                 bits.append(f"Stack outline from it: {lutmod.area_um2(rec['stack']):.0f} µm² (the board etch clears it).")
         else:
             bits.append("Not placed: " + (rec.get("how") or "align this step's images, then Place again") + "")
-        if st.twisted:
+        if not self._plans_on_lut(k):
+            pass
+        elif st.twisted:
             bits.append(f"Twisted region: {lutmod.area_um2(st.twisted):.0f} µm² · {st.twisted_how or 'set'}.")
         else:
             bits.append("Twisted region: not set.")
@@ -1749,6 +1775,19 @@ class EBLFlowPanel(QtWidgets.QWidget):
             return
         bp = self.bondpads()
         found, failed = 0, []
+        # graphene layers (user, 2026-12-14): located on the step's LUT image, placed on the aligned images; without one
+        # they are not looked for in the bright-field images (too faint there) — the LUT image is asked for
+        graphene = {l.uid for l in traced if thickness.is_graphene(l)}
+        lut_img, lut_sim, need_lut = None, None, []
+        if graphene:
+            if (st.lut or {}).get("path") and not st.lut.get("transform"):
+                self.place_lut(quiet=True)
+                st = self.step
+            if (st.lut or {}).get("transform") and self._lut_image() is not None:
+                lut_img, lut_sim = self._lut_image(), Similarity.from_json(st.lut["transform"])
+            else:
+                need_lut = [l.label for l in traced if l.uid in graphene]
+                traced = [l for l in traced if l.uid not in graphene]
         # flakes dropped since the previous step: found in what changed between its images and these
         # (works when they are thin and covered — WSe2 under a middle hBN — where the photograph alone fails)
         prev = ef.previous_imaged_step(self.flow, self.key)
@@ -1757,6 +1796,16 @@ class EBLFlowPanel(QtWidgets.QWidget):
         QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             for layer in traced:
+                if layer.uid in graphene:
+                    r = self._locate_on_lut(layer, lut_img, lut_sim, bp)
+                    if isinstance(r, str):
+                        failed.append(f"{layer.label} (on the LUT image): {r}")
+                    else:
+                        st.outlines[layer.uid] = [[tuple(map(float, q)) for q in r["polygon"]]]
+                        st.located[layer.uid] = {"how": "located", "score": float(r["score"]), "image": "lut",
+                                                 "method": "LUT image"}
+                        found += 1
+                    continue
                 if layer.uid in new:
                     if cm is None and not cm_note:
                         self.app.status(f"Comparing with the images of '{ef.STEPS[prev].name}'…")
@@ -1808,7 +1857,7 @@ class EBLFlowPanel(QtWidgets.QWidget):
         self._store()
         self._fill_step()
         self.redraw()
-        msg = f"Located {found} of {len(traced)} flakes"
+        msg = f"Located {found} of {len(traced) + len(need_lut)} flakes"
         if reused:
             msg += f" (reused from earlier steps: {', '.join(spec.layer(u).label for u in reused)})"
         if T is not None and T.get("rejected"):
@@ -1823,10 +1872,34 @@ class EBLFlowPanel(QtWidgets.QWidget):
         if coarse and found:
             msg += (f". Found in the {', '.join(objs)} image only: at that magnification the outlines are coarse (5x: off by ~1–2 µm on the lab's Stack 1) — "
                     f"check them, or add a {LOCATE_MIN_MAG:g}x or finer image and Locate again")
+        lut_text = (f"\n\n{', '.join(need_lut)}: graphene barely shows in the bright-field images, so it is located on this "
+                    "step's LUT image — load it in 'LUT Image' (50x or 100x, taken where the bright-field image of that objective "
+                    "was), then Locate flakes again." if need_lut else "")
         if failed:
-            self.app.warn("Locate flakes", msg + ".\n\nNot found:\n" + "\n".join(failed) + "\n\nDraw those outlines by hand (Draw outline).")
+            self.app.warn("Locate flakes", msg + ".\n\nNot found:\n" + "\n".join(failed) + "\n\nDraw those outlines by hand "
+                          "(Draw outline)." + lut_text)
+        elif need_lut:
+            self.app.warn("Locate flakes", msg + "." + lut_text)
         else:
             self.app.status(msg + ".")
+
+    def _locate_on_lut(self, layer, img, sim, bp):
+        """A graphene layer's traced border found on the LUT image (the stretched main channel, where the layer edges show,
+        then the image as it is; the better match): the result dict, or a message why not."""
+        from .. import registration
+        best, errs = None, []
+        for name, im in (("stretched", lutmod.stretched(img)), ("as loaded", img)):
+            self.app.status(f"Locating {layer.label} on the LUT image ({name})…")
+            QtWidgets.QApplication.processEvents()
+            try:
+                r = registration.locate_outline(im, sim, [tuple(p) for p in layer.outline], True, bp.site if bp else None,
+                                                LOCATE_RADIUS_UM, frame_um=self._flake_frame(layer))
+            except ValueError as exc:
+                errs.append(str(exc))
+                continue
+            if best is None or r["score"] > best["score"]:
+                best = r
+        return best if best is not None else "; ".join(dict.fromkeys(errs))
 
     def _sync_orientation(self) -> dict | None:
         """Flakes found on the chip → their relative positions / orientations in Flake layout and the 3D stack."""
@@ -1885,13 +1958,14 @@ class EBLFlowPanel(QtWidgets.QWidget):
         return it.data(0, Qt.ItemDataRole.UserRole) if it else None
 
     def draw_outline(self) -> None:
-        uid = self._selected_flake()
-        if uid is None:
-            self.app.warn("Draw outline", "Select the flake in the list first.")
+        uids = self._selected_flakes()
+        if not uids:
+            self.app.warn("Draw outline", "Select the flake in the list first (Shift / ⌘-click: several, drawn one after the other).")
             return
         if self.outline_dialog is None:
             self.outline_dialog = OutlineDialog(self)
-        self.outline_dialog.set_flake(uid)
+        order = {l.uid: i for i, l in enumerate(self.app.spec.layers)}
+        self.outline_dialog.set_flakes(sorted(uids, key=lambda u: order.get(u, 0)))     # bottom → top, as stacked
         self.outline_dialog.show()
         self.outline_dialog.raise_()
 

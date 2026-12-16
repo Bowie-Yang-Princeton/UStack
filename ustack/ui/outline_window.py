@@ -12,6 +12,7 @@ from __future__ import annotations
 from .. import ebl_flow as ef
 from .. import geometry as geo
 from .. import imaging
+from ..alignment import Similarity
 from ..scene3d import layer_color
 from .canvas import Canvas
 from .style import ComboBox, Dialog, QtCore, QtWidgets, button, label, tool_strip_button
@@ -49,7 +50,8 @@ class OutlineDialog(Dialog):
                                 ("select", "selectPoints", "Select points: drag a box (Shift adds); drag one to move them all; "
                                  "Delete or the trash removes them"),
                                 ("wand", "mask", "Trace the flake on this image: click it"),
-                                ("draw", "annotate", "Draw the outline anew: click its corners, double-click to close"),
+                                ("draw", "annotate", "Draw the outline anew: click its corners; click the first point again "
+                                 "(the line snaps onto it), double-click or press Enter to close"),
                                 ("measure", "measure", "Measure a length: click the start, then the end (double-click clears)")):
             b = tool_strip_button(icon, tip, checkable=True)
             group.addButton(b)
@@ -95,12 +97,21 @@ class OutlineDialog(Dialog):
         foot = QtWidgets.QHBoxLayout()
         self.hint = label("", "hint", wrap=True)
         foot.addWidget(self.hint, 1)
+        # several flakes chosen in the list (user, 2026-12-14): one after the other
+        self.queue: list[str] = []
+        self.queue_label = label("", "muted")
+        self.prev_btn = button("‹ Previous layer", self.previous_layer, None, "Draw the previous chosen layer's outline")
+        self.next_btn = button("Next layer ›", self.next_layer, None, "Draw the next chosen layer's outline")
+        for wdg in (self.queue_label, self.prev_btn, self.next_btn):
+            foot.addWidget(wdg)
+            wdg.setVisible(False)
         foot.addWidget(button("Close", self.close))
         self.body.addSpacing(4)
         self.body.addLayout(foot)
         c = self.canvas
         c.polygonEdited.connect(lambda key, pts: self._changed(pts, "edited"))
         c.polygonDrawn.connect(self._drawn)
+        c.deletePressed.connect(self.clear)                           # Delete / Backspace: this flake's outline
         c.wandClicked.connect(self._wand)
         c.verticesSelected.connect(lambda n: self.trash.setEnabled(n > 0))
         c.message.connect(self.hint.setText)
@@ -113,7 +124,44 @@ class OutlineDialog(Dialog):
     def step(self):
         return self.panel.step
 
+    def set_flakes(self, uids: list[str]) -> None:
+        """Several flakes to draw, one after the other (Next layer ›); the first one now."""
+        self.queue = [u for u in dict.fromkeys(uids) if self.app.spec.layer(u) is not None]
+        if self.queue:
+            self.set_flake(self.queue[0])
+
+    def next_layer(self) -> None:
+        self._step_queue(+1)
+
+    def previous_layer(self) -> None:
+        self._step_queue(-1)
+
+    def _step_queue(self, d: int) -> None:
+        if self.uid in self.queue:
+            i = self.queue.index(self.uid) + d
+            if 0 <= i < len(self.queue):
+                self.canvas._cancel_draft()
+                self.set_flake(self.queue[i])
+
+    def _update_queue(self) -> None:
+        many = len(self.queue) > 1 and self.uid in self.queue
+        for wdg in (self.queue_label, self.prev_btn, self.next_btn):
+            wdg.setVisible(many)
+        if not many:
+            return
+        i = self.queue.index(self.uid)
+        spec = self.app.spec
+        self.queue_label.setText(f"Layer {i + 1} of {len(self.queue)}")
+        self.prev_btn.setEnabled(i > 0)
+        last = i == len(self.queue) - 1
+        self.next_btn.setEnabled(not last)
+        self.next_btn.setText("Next layer ›" if last else f"Next layer: {spec.layer(self.queue[i + 1]).label} ›")
+        done = bool(self.step.outlines.get(self.uid))
+        self.next_btn.set_variant("primary" if done and not last else None)
+
     def set_flake(self, uid: str) -> None:
+        if uid not in self.queue:
+            self.queue = [uid]
         self.uid = uid
         st = self.step
         layer = self.app.spec.layer(uid)
@@ -123,7 +171,14 @@ class OutlineDialog(Dialog):
         self.image_combo.clear()
         for o in aligned:
             self.image_combo.addItem(o, o)
-        self.obj = st.show_image if st.show_image in aligned else (aligned[-1] if aligned else None)
+        # the LUT image placed on the chip (user, 2026-12-14): graphene shows there, bright field for the rest — switch
+        # between them to compare
+        if (st.lut or {}).get("transform") and self.panel._lut_image() is not None:
+            self.image_combo.addItem("LUT", "lut")
+        from .. import thickness
+        graphene = thickness.is_graphene(layer)
+        self.obj = ("lut" if graphene and self.image_combo.findData("lut") >= 0
+                    else st.show_image if st.show_image in aligned else (aligned[-1] if aligned else None))
         if self.obj:
             self.image_combo.setCurrentIndex(self.image_combo.findData(self.obj))
         self.image_combo.blockSignals(False)
@@ -131,6 +186,7 @@ class OutlineDialog(Dialog):
                                    or any(s.outlines.get(uid) for k, s in self.panel.flow.steps.items() if k != st.key))
         self.tools["pointer" if st.outlines.get(uid) else "draw"].setChecked(True)
         self.redraw(fit=True)
+        self._update_queue()
 
     def _image_changed(self) -> None:
         self.obj = self.image_combo.currentData()
@@ -142,10 +198,17 @@ class OutlineDialog(Dialog):
         if st is None or self.uid is None or self.app.spec is None:
             return
         c.clear_all()
-        img = self.panel._image(self.obj) if self.obj else None
-        if img is not None:
-            c.set_image(f"step:{self.obj}", img, self.panel._placement(self.obj, img), 1.0, 0)
-            c.active_image = f"step:{self.obj}"
+        if self.obj == "lut":
+            img = self._lut_display()
+            if img is not None:
+                sim = Similarity.from_json(st.lut["transform"])
+                c.set_image("step:lut", img, (sim.scale, sim.angle_deg, sim.tx, sim.ty, sim.mirror), 1.0, 0)
+                c.active_image = "step:lut"
+        else:
+            img = self.panel._image(self.obj) if self.obj else None
+            if img is not None:
+                c.set_image(f"step:{self.obj}", img, self.panel._placement(self.obj, img), 1.0, 0)
+                c.active_image = f"step:{self.obj}"
         for layer in self.app.spec.layers:
             if layer.uid == self.uid:
                 continue
@@ -174,6 +237,17 @@ class OutlineDialog(Dialog):
             else:
                 c.fit()
 
+    def _lut_display(self):
+        """The step's LUT image contrast-stretched (the faint graphene edges show), kept per image file."""
+        img = self.panel._lut_image()
+        if img is None:
+            return None
+        key = ("lut", (self.step.lut or {}).get("path"))
+        if key not in self._ctx:
+            from .. import lut as lutmod
+            self._ctx[key] = lutmod.stretched(img)
+        return self._ctx[key]
+
     # ------------------------------------------------------------------ edits
     def _changed(self, pts: list, how: str) -> None:
         if self.uid is None or len(pts) < 3:
@@ -184,12 +258,16 @@ class OutlineDialog(Dialog):
     def _drawn(self, pts: list) -> None:
         self._changed(pts, "drawn")
         self.tools["pointer"].setChecked(True)
+        self._update_queue()
+        if self.uid in self.queue and self.queue.index(self.uid) < len(self.queue) - 1:
+            nxt = self.app.spec.layer(self.queue[self.queue.index(self.uid) + 1]).label
+            self.hint.setText(f"{self.app.spec.layer(self.uid).label} drawn. Next layer: {nxt} — press Next layer ›.")
 
     def _wand(self, key: str, px: float, py: float) -> None:
         if not key.startswith("step:"):
             return
         obj = key.split(":", 1)[1]
-        img = self.panel._image(obj)
+        img = self._lut_display() if obj == "lut" else self.panel._image(obj)
         item = self.canvas.images.get(key)
         if img is None or item is None:
             return
@@ -264,3 +342,4 @@ class OutlineDialog(Dialog):
         if self.uid is not None:
             self.panel.clear_outline(self.uid)
             self.redraw()
+            self._update_queue()

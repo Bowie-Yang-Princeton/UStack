@@ -101,6 +101,7 @@ class ShapeDialog(Dialog):
         self.body.addLayout(foot)
         c.polygonEdited.connect(self._edited)
         c.polygonDrawn.connect(self._drawn)
+        c.deletePressed.connect(self.delete_shape)                    # Delete / Backspace: the chosen shape(s)
         c.verticesSelected.connect(lambda n: self.trash.setEnabled(n > 0))
         c.message.connect(self.hint.setText)
         c.cursorMoved.connect(lambda x, y: self.info.setText(f"x {x:8.2f} µm   y {y:8.2f} µm"))

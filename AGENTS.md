@@ -1,7 +1,7 @@
 # AGENTS.md — handoff for AI agents working on UStack
 
 Read this first. It tells you what UStack is, how it is put together, the rules you must keep,
-what is done, what is not, and what the lab still has to supply. Last updated 2026-12-10 (graphene auto design: only the longest Hall bar (longer layouts with less misalignment margin replace the shorter ones), progress ≤ 100 %; etch borders in Flake layout, Structure before / after etch, its bar tidied; shapes with holes drawn without cut lines; stranded flakes moved onto the chip; bond-pad switch moves the chip data, auto design off-gate message, copyable text, auto design window wraps; graphene twisted region from the LUT image; Draw bottom gate without images; MATTG bond-pad preset; 2026-12-09: graphene top hBN covers the top gate and its lead's exit, not all the graphene; metal gates parallel; graphene layer counts and the
+what is done, what is not, and what the lab still has to supply. Last updated 2026-12-16 (planned graphene metal follows the real bottom gate; a deleted chip shape is traced again from the layer's image when its border was not kept; Auto trace on graphene takes its monolayer piece, the colour tracer puts pieces mostly outside the photo last; 2026-12-14: the board etch's strip under the top-gate lead ends where it leaves the graphene — after etch only the device region; LUT image before the flakes, graphene located on it; a drawn polygon closes on its first point; several flakes drawn one after the other; Delete removes the chosen shape in the drawing windows; a flake drawn then deleted in Stage 2 goes back to its traced border; section descriptions behind an ⓘ next to the title; 2026-12-10: graphene auto design: only the longest Hall bar (longer layouts with less misalignment margin replace the shorter ones), progress ≤ 100 %; etch borders in Flake layout, Structure before / after etch, its bar tidied; shapes with holes drawn without cut lines; stranded flakes moved onto the chip; bond-pad switch moves the chip data, auto design off-gate message, copyable text, auto design window wraps; graphene twisted region from the LUT image; Draw bottom gate without images; MATTG bond-pad preset; 2026-12-09: graphene top hBN covers the top gate and its lead's exit, not all the graphene; metal gates parallel; graphene layer counts and the
 cut pieces of one monolayer found in the lab's labelled photos — folds / thicker graphite left out of the borders and of the
 twisted region —, hBN reach round the twisted region learned; 2026-12-08: Flake layout › Auto design for
 graphene with metal gates, checked against the lab's MATTG2.pptx flake layouts; 2026-12-07: graphene with metal gates and a
@@ -1149,6 +1149,67 @@ User decisions (v0.5, 2026-11-17):
   links had widened the scrolled column past the window so the messages were cut, not wrapped; the "Ignore …" tick boxes
   wrap their text (`_wrapped_check`, the box's text in its `caption` property).
 
+- (2026-12-14, user: after etch, a thin bottom-hBN strip tens of µm long far from the stack) **The kept strip under the
+  top-gate lead ends where it leaves the graphene**: `gr_hallbar.plan_top_gate` sets `kept_end` where the strip itself (lead
+  width + 2 × `gr.kept_around_tg_lead_um`) has no graphene under it any more, + `gr.kept_around_tg_lead_um` (`_strip_out`);
+  before, it ran on until the lead was `gr.tg_exit_clearance_um` (the lab's 20 µm) out of every graphene in a band that wide.
+  The lead's own length is unchanged. Plans saved before: `ef._planned_kept` rebuilds the kept window from `plan["gr"]
+  ["layout"]` with `gh.kept_end_for` and the graphene where it lies now. After etch (`etched_footprints`): the planned board
+  etch also carries `keep` (its kept window) — the stack is clipped to it (+ metal written before, which protects) — and
+  slivers narrower than 20 nm a boolean leaves along shared edges are dropped (`_solid`). MATTG stack 4 test / Device
+  2026-12-10: bottom hBN after etch ends ~1.7 µm past the graphene (was 30 µm on along the lead).
+- (2026-12-14, user) **LUT image before the flakes; graphene located on it**: a step card shows "LUT Image" (load / view /
+  objective / Place again; on graphene metal-gate plan steps also "Twisted region on the LUT image…") right after the
+  alignment, before Flakes On The Chip, on every step where a graphene layer (`thickness.is_graphene`) is on the chip
+  (`EBLFlowPanel._needs_lut`; TMD devices never). Locate flakes finds graphene layers on the placed LUT image
+  (`_locate_on_lut`: the stretched main channel, then the image as loaded, the better match; `located[uid]` = {"image":
+  "lut", "method": "LUT image"}), placing the LUT first when loaded but not placed; without a LUT image they are not looked
+  for in bright field and the warning asks for it. Draw outline offers "LUT" in its image box (contrast-stretched; the wand
+  works on it) and opens on it for a graphene layer.
+- (2026-12-14, user) **Drawing a polygon closes on its first point** (every canvas, draw tool; as in PowerPoint): with ≥ 3
+  points, the cursor within `Canvas.SNAP_CLOSE_PX` (10 screen px) of the first point snaps onto it (a ring marks it) and a
+  click there closes the outline; double-click / Enter still close.
+- (2026-12-14, user) **Several flakes chosen → drawn one after the other**: Draw outline with several rows chosen opens on
+  the lowest; the window's footer says "Layer i of n" with ‹ Previous layer / Next layer: <name> › (blue once this one has
+  an outline; `OutlineDialog.set_flakes`, `queue`). **Delete / Backspace** in the drawing windows removes the chosen shape(s)
+  when no point is selected (`Canvas.deletePressed` → Draw … `delete_shape`, Bubbles › Draw / edit… `delete_selected`, Draw
+  outline `clear`); with points selected it deletes the points as before. Tests: `tests/test_draw_and_lut_locate.py`.
+
+- (2026-12-14, user) **A flake drawn at a step, then deleted, goes back to its traced border**: `ef.sync_layout_from_chip`
+  keeps, the first time a chip shape replaces a flake's traced border, the border and its image's place
+  (`spec.stage2[ef.BEFORE_CHIP][uid]` = {outline, image: `IMAGE_PLACE_KEYS`}); when the flake has no outline on the chip at
+  any step any more (Clear / Delete), the border and the image's place come back (Flake layout, Flake images, Structure; its
+  plan follows the border as before) unless it was traced again by hand meanwhile. Borders replaced before 2026-12-14 have
+  no record (they stay).
+- (2026-12-14, user) **Section descriptions behind an ⓘ**: `widgets.fold_descriptions` (run by `modernize`) turns a wrapped
+  label of role "hint" right under a section title (`cardTitle`) into a small ⓘ next to the title (`style.InfoIcon`: its
+  text in a box while the mouse is on it); a card whose body starts with such a label puts it in the card's ⓘ. `Card(title,
+  hint)` shows the hint as that ⓘ (before: an invisible tooltip on the title). The labels are hidden, not deleted. Status
+  lines (roles muted / faint) stay visible — write a static description with role "hint", a status with "muted" / "faint".
+  The step card no longer repeats the step's blurb (it is the card's ⓘ).
+
+- (2026-12-16, user: Device 2026-12-10 — the bottom gate at −32° to the planned top gate in Structure) **Planned graphene
+  metal follows the real bottom gate**: the auto design planned with the gate level in Flake layout (`plan["gr"]
+  ["chip_frame"]`); the bottom hBN was then located on the chip turned 32° against that plan, and the flakes on the chip set
+  Flake layout's frame, so the real gate came out turned while the plan's top gate did not. `ef.plan_to_view`: plan metal
+  (layout frame as planned) → chip through the plan's frame → layout through the current frame (`_gr_plan_frames`), so it
+  lies on the real bottom gate as it would be written; used by `layout_patterns` (Flake layout's metal, Structure),
+  `_planned_etch` / `_planned_kept` (chip ↔ layout by the current frame) and the Structure centring. A stack found turned
+  against the plan leaves the plan's arms off the graphene: run the auto design again (the flakes on the chip stay fixed).
+- (2026-12-16, user) **Deleted chip shapes, devices from before 2026-12-14**: a flake whose border is still the chip's
+  (`trace["how"] == "chip"`), with no chip outline any more and no kept border, is traced again from its own image
+  (`thickness.retrace_from_image`: graphene → its monolayer piece (`graphene_piece`: the piece its trace named, else its place
+  among this material's layers, else the largest); else the recorded seed, else the best candidate; `image_to_design` =
+  `canvas.image_transform` without Qt), in `ef.sync_layout_from_chip(spec, flow, config)`. `adopt_identified` also drops the
+  copies (`IDENTIFIED_LATER`) whose source outline is gone. On Device 2026-12-10: Graphene 2 back to piece 2 of its photo
+  (360 µm², was the 4-point drawn shape); Top hBN / Graphene 2's stale copies at the bottom-gate step dropped.
+- (2026-12-16, user: Auto trace on Graphene 2 traced a piece of glue at the photo's edge) **Auto trace on a graphene layer**
+  takes its monolayer piece of the image (`graphene_piece`; Next candidate = the next piece) — the colour tracer finds no
+  monolayer at all (one candidate on that photo: the glue). `imaging.flake_candidates` puts a candidate widest where the field
+  edge cuts it off (its seed — the distance-transform peak — on the edge: most of it lies outside the photo) after the
+  others (`edge` key); a graphite strip running across the field is widest inside it and keeps its place (lab tracing
+  benchmark unchanged).
+
 ## 3. Layout of the repository
 
 ```
@@ -1465,7 +1526,7 @@ Wait ~400 ms after switching tabs (they cross-fade).
 
 `ustack/ui/style.py` is a copy of `AFM data viewer/afm_style.py` with a few edits: module docstring,
 ImportError text, `ASSET_DIR` (→ `ustack/assets`), settings key `("Uri Lab", "UStack")`, About text
-/ menu label, the `USTACK_PANELS` env var, a `redo` icon (mirrored `undo`) and the `addPoint` / `selectPoints` / `arrowDown` / `help` / `scissors` icons in `_SVG`, and
+/ menu label, the `USTACK_PANELS` env var, a `redo` icon (mirrored `undo`) and the `addPoint` / `selectPoints` / `arrowDown` / `help` / `scissors` icons in `_SVG`, `InfoIcon` (Card's hint as an ⓘ), and
 `setup_application` installs its three app-wide event filters once per application (`app._ustack_filters`; every call
 stacked three more — the full test suite slowed to hours and once crashed). To pick up a newer UAnalysis style, copy the file
 over and re-apply these edits. Use its widgets (`Card`, `Panel(kind=…)`, `button(...)`,
