@@ -965,11 +965,18 @@ class EBLFlowPanel(QtWidgets.QWidget):
     def set_twisted_from_lut(self, k: str, polys: list, how: str) -> None:
         """The twisted region of step ``k`` from its LUT image (``how``: found / drawn / edited / cleared)."""
         st = self.flow.step(k)
+        # (user, 2026-12-20) once the twisted region comes from the LUT image, the graphene outlines are no longer needed
+        # on the EBL canvas: their ticks in the Layers card go off (ticked again by hand, or when the region is cleared)
+        gr_keys = {f"flake:{l.uid}" for l in self.app.spec.layers if thickness.is_graphene(l)}
+        gr_uids = {key[6:] for key in gr_keys}
         if polys:
             st.twisted = [[tuple(map(float, q)) for q in p] for p in polys]
             st.twisted_how = f"{ef.LUT_HOW}: {how}"
+            self.hidden |= gr_keys
+            self.shown_plans = {u for u in getattr(self, "shown_plans", set()) if u not in gr_uids}
         else:
             st.twisted, st.twisted_how = [], "cleared"
+            self.hidden -= gr_keys
         if ef.gr_plan_owner(self.flow, k) == k and st.gr and st.gr.get("layout"):
             st.notes = [n for n in st.notes if not n.startswith("The twisted region changed")] + [
                 "The twisted region changed: Generate again to fit the Hall bar on it."]

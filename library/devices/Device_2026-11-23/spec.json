@@ -6,7 +6,7 @@
   "template_id": "user_tmd_hall_bar___xu_structure_test",
   "description": "Xiaodong Xu (UW) structure: the bottom gate (graphite + hBN) is stacked first, Pt Hall-bar contacts are written on it, the TMD is dropped onto the Pt together with a thin hBN that carries the contact gates, and an hBN/graphite/hBN top gate is transferred last.",
   "created": "2026-11-23T13:43:03",
-  "modified": "2026-11-23T14:03:33",
+  "modified": "2026-12-22T16:56:48",
   "layers_order": "bottom_to_top",
   "layers": [
     {
@@ -25902,7 +25902,11 @@
           ],
           "accepted": [],
           "debris_looked": true,
-          "found_patterns": {}
+          "found_patterns": {},
+          "leads": null,
+          "use_fingers": null,
+          "gr": null,
+          "lut": null
         }
       },
       "selected": [
@@ -25922,9 +25926,9 @@
         "collapsed": [],
         "hidden": [],
         "view": {
-          "cx": -8.652514511470056,
-          "cy": 6.345177308411374,
-          "scale": 5.200800292255683,
+          "cx": -12.118525739132929,
+          "cy": 6.446024329326026,
+          "scale": 3.8783595473357315,
           "angle": 0.0
         },
         "tab": "ebl",
@@ -25949,7 +25953,8 @@
           "changed": false
         }
       }
-    }
+    },
+    "before_chip": {}
   },
   "history": [
     {
@@ -25962,6 +25967,10 @@
     },
     {
       "time": "2026-11-23T14:03:33",
+      "note": "Saved"
+    },
+    {
+      "time": "2026-12-22T16:56:48",
       "note": "Saved"
     }
   ],

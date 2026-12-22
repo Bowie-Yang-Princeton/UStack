@@ -2959,9 +2959,78 @@ class Banner(QtWidgets.QLabel):
             repolish(self)
 
 
+class InfoPopup(QtWidgets.QFrame):
+    """The box an :class:`InfoIcon` shows: wrapped text at most ``MAX_W`` px wide, kept inside the window (user, 2026-12-16:
+    Qt's own tooltip ran past the app's right border)."""
+
+    MAX_W = 320
+    MARGIN = 8
+
+    def __init__(self) -> None:
+        super().__init__(None, Qt.WindowType.ToolTip | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setObjectName("infoPopup")
+        self.setStyleSheet(f"QFrame#infoPopup {{ background: {PALETTE['surface']}; border: 1px solid {PALETTE['line2']};"
+                           f" border-radius: {R_CARD}px; }}"
+                           f" QLabel {{ color: {PALETTE['text']}; background: transparent; border: none; }}")
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(10, 8, 10, 8)
+        self.text = QtWidgets.QLabel()
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        self.text.setProperty("no_copy", True)                 # a hover box: nothing to select in it
+        lay.addWidget(self.text)
+
+    def show_for(self, icon: QtWidgets.QWidget, text: str) -> None:
+        win = icon.window()
+        area = win.frameGeometry() if win is not None else QtGui.QGuiApplication.primaryScreen().availableGeometry()
+        screen = (icon.screen() or QtGui.QGuiApplication.primaryScreen()).availableGeometry()
+        area = area.intersected(screen) if area.intersects(screen) else screen
+        width = max(160, min(self.MAX_W, area.width() - 2 * self.MARGIN))
+        self.text.setText(text)
+        m = self.layout().contentsMargins()
+        inner = width - m.left() - m.right()
+        self.text.setFixedWidth(inner)
+        h = self.text.heightForWidth(inner) + m.top() + m.bottom()
+        self.setFixedSize(width, h)
+        p = icon.mapToGlobal(icon.rect().bottomLeft()) + QtCore.QPoint(0, 4)
+        x = min(p.x(), area.right() - self.MARGIN - width)          # never past the window's right edge
+        x = max(x, area.left() + self.MARGIN)
+        y = p.y()
+        if y + h > area.bottom() - self.MARGIN:                       # no room below: above the icon
+            y = icon.mapToGlobal(icon.rect().topLeft()).y() - 4 - h
+        self.move(x, max(y, area.top() + self.MARGIN))
+        self.show()
+        self.raise_()
+
+
+_INFO_POPUP: "InfoPopup | None" = None
+
+
+def info_popup() -> InfoPopup:
+    """The one :class:`InfoPopup` (made again if Qt has deleted it, e.g. while the app shuts down)."""
+    global _INFO_POPUP
+    if _INFO_POPUP is not None:
+        try:
+            _INFO_POPUP.isVisible()
+        except RuntimeError:
+            _INFO_POPUP = None
+    if _INFO_POPUP is None:
+        _INFO_POPUP = InfoPopup()
+    return _INFO_POPUP
+
+
+def _hide_info_popup() -> None:
+    if _INFO_POPUP is not None:
+        try:
+            _INFO_POPUP.hide()
+        except RuntimeError:
+            pass
+
+
 class InfoIcon(QtWidgets.QLabel):
     """A small ⓘ next to a section title (UStack, user 2026-12-14): the section's description, shown in a text box while
-    the mouse is on it, instead of a paragraph under the title."""
+    the mouse is on it (:class:`InfoPopup`: wrapped, inside the window), instead of a paragraph under the title."""
 
     SIZE = 14
 
@@ -2975,18 +3044,20 @@ class InfoIcon(QtWidgets.QLabel):
         self.setProperty("no_copy", True)
 
     def set_text(self, text: str) -> None:
-        import html
         self.description = text or ""
-        # rich text: Qt wraps it into a box instead of one long line
-        self.setToolTip("<qt>" + html.escape(self.description).replace("\n", "<br>") + "</qt>")
 
     def enterEvent(self, event) -> None:  # noqa: N802 - Qt API
-        QtWidgets.QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), self.toolTip(), self)
+        if self.description:
+            info_popup().show_for(self, self.description)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API
-        QtWidgets.QToolTip.hideText()
+        _hide_info_popup()
         super().leaveEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        _hide_info_popup()
+        super().hideEvent(event)
 
 
 class Card(Panel):

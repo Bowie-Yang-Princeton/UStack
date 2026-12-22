@@ -128,6 +128,15 @@ def test_graphene_hall_bar_from_the_lut_alone(cfg, tmp_path):
         px = sim.inverse([[-20.0, y]])[0]
         p.lut_dialog.find_at(px[0], px[1], add=k > 0)
     assert st.twisted_how.startswith(ef.LUT_HOW) and 1000 < geo.area(geo.regions(st.twisted).merged()) < 1300
+    # the graphene outlines go off in the EBL canvas's Layers card once the region is on the LUT; the others stay ticked
+    grs = [l.uid for l in win.spec.layers if l.material == "graphene"]
+    assert grs and all(not p.layer_shown(f"flake:{u}") for u in grs)
+    assert all(p.layer_shown(f"flake:{l.uid}") for l in win.spec.layers if l.uid not in grs)
+    regions = [list(map(list, q)) for q in st.twisted]
+    p.set_twisted_from_lut("board_etch", [], "cleared")            # cleared: ticked again
+    assert all(p.layer_shown(f"flake:{u}") for u in grs)
+    p.set_twisted_from_lut("board_etch", regions, "found")
+    assert all(not p.layer_shown(f"flake:{u}") for u in grs)
     ef.refresh_twisted(win.spec, st)                               # the LUT's region is kept
     assert st.twisted_how.startswith(ef.LUT_HOW)
     assert len(st.twisted) == 1                                    # the three pieces joined across the gate's edges

@@ -1,0 +1,377 @@
+UStack — User Manual
+====================
+
+UStack helps you design a van der Waals heterostructure device and the e-beam lithography (EBL) patterns
+that turn it into a measurable device. The work has two stages:
+
+  Stage 1  (before fabrication)   the layer stack, the flakes you found, where they go on each other
+  Stage 2  (before each EBL step) the images of the sample, alignment to the bond pads, the pattern of
+                                  that step (generated or drawn), checks, and the GDS file
+
+This manual follows the order in which you normally work. Where the steps differ by kind of stack, the
+section says so under "TMD stacks" / "Graphene stacks". Everywhere else, the steps are the same for every
+stack.
+
+Kinds of stack UStack knows (built-in templates):
+  - TMD Hall bar · Xu structure      twisted TMD (e.g. WSe2 halves), Pt fingers written on the bottom hBN,
+                                     contact gate, graphite gates
+  - TMD Hall bar · Mak / Xia         twisted TMD on pre-patterned Ti/Pt electrodes (two columns of fingers)
+  - Graphene Hall bar · Liqiao Xia   graphene, graphite bottom gate, metal top gate, 1D edge contacts
+  - Rhombohedral graphene Hall bar   rhombohedral multilayer graphene, graphite gates
+  - MATTG Hall bar · metal gates     twisted graphene layers on a pre-patterned metal bottom gate, metal top
+                                     gate, board etch + Hall-bar etch, 1D edge contacts
+Your lab can save its own templates too.
+
+In this manual "TMD stacks" means the first two, and "Graphene stacks" means the last three. Graphene
+stacks with METAL gates (MATTG) have the fullest support: Generate and Auto design work end to end.
+Graphene stacks with a graphite bottom gate have no Auto design yet; the Rhombohedral template's patterns are
+drawn by hand.
+
+
+-----------------------------------------------------------------------------------------------------------
+0. STARTING USTACK
+-----------------------------------------------------------------------------------------------------------
+
+  Mac:      double-click run_ustack.command
+  Windows:  double-click run_ustack.bat
+  Terminal: python -m ustack
+
+The window has three areas:
+
+  Left      Library: Templates (top) and Devices (bottom). New device, Delete, Edit template.
+  Middle    Structure (3D stack), Flake layout (flakes on each other), EBL design (the chip canvas).
+  Right     Stack, Flake images, Pattern, Check, Stage 2.
+  Top bar   Save device, Save as template…, Configure, Edit preset dimensions, Rules, Undo / Redo.
+
+General habits:
+  - A small ⓘ next to a section title holds that section's description: rest the mouse on it.
+  - Any message can be copied: select its text, or ⌘C (Ctrl+C) on a list row; right-click › Copy.
+  - Undo / Redo (⌘Z, ⌘⇧Z) cover every change to the device, Stage 2 included. They do not cover lab values
+    or files already written.
+  - Many messages end with "Rule › <id>" links: click one to open that lab value in the Rules window.
+
+
+-----------------------------------------------------------------------------------------------------------
+1. THE LAB CONFIGURATION (once, then as asked)
+-----------------------------------------------------------------------------------------------------------
+
+UStack never invents a lab value (process limits, margins, GDS layer numbers, design thicknesses). Each
+value has a status:
+  approved  entered or confirmed by the lab
+  pending   taken from the lab's documents or measured on the lab's drawings; please review
+  missing   nobody has given it yet
+
+When an action needs a missing value, UStack asks for it in a dialog, saves your answer to config/ as
+approved, and carries on.
+
+  Rules (top right)           Every rule, GDS layer, material and preset, with its source. The window is
+                              read-only until you press Edit (bottom left). The button shows how many
+                              values still need review.
+  Edit preset dimensions      The design relations and measured dimensions (finger array, contact gate,
+                              electrodes, graphene Hall bar, optics). Editable directly.
+
+Tip: work through the "pending" values in Rules once, so the checks stop saying "(pending)".
+
+
+-----------------------------------------------------------------------------------------------------------
+2. STAGE 1 — DESIGN THE STACK
+-----------------------------------------------------------------------------------------------------------
+
+2.1 Create the device
+---------------------
+Library › New device. There are three ways to start:
+  - From a template: pick one, press Choose template (or double-click it). The next page lets you adjust
+    the layers, structure rules, contacts and source / drain style for THIS device. The template itself is
+    not changed unless you press "Save as lab template…". Then press Create device.
+  - From scratch: add the layers yourself.
+  - From a description: describe the stack in plain English and the assistant drafts it. Python's validation
+    always has the final word.
+
+The first Save device asks for the device's name. Right-click a device in the list to Rename or Delete it.
+
+2.2 Stack tab — the layers
+--------------------------
+The layers are listed top first. Drag a row to reorder it; the substrate stays at the bottom. For the selected
+layer, set:
+  - material, function (device layer, bottom gate, top-gate dielectric, contacts …)
+  - thickness or layer count
+  - twist angle (device layers: counter-clockwise relative to the device layer below; any other flake given
+    a twist is turned relative to the nearest device layer, e.g. an hBN aligned to graphene)
+  - metal stack (for metal parts)
+Shift / ⌘-click selects several layers (Delete / Duplicate act on all of them).
+
+Configure (top bar) fills every EMPTY dimension: Hall bar, flake sizes, gate geometry and thicknesses. Each
+value comes from a documented lab rule. Configure never overwrites a value you typed. If something is still
+missing or invalid, a window lists every error, the values behind it (editable there), and the values still
+needed.
+
+2.3 Check tab — validation
+--------------------------
+Validation checks the structure, values, electrostatics (dielectric between every gate and the device;
+breakdown) and family rules. Errors and warnings link to their rules. "Flakes to find" lists the flakes and
+the minimum size each needs (only once the design is valid).
+
+2.4 Flake images tab — the flakes you found
+-------------------------------------------
+For each flake layer:
+  1. Choose the objective (5x … 100x; it sets µm per pixel), then Upload its optical image.
+  2. Trace its border:
+       Trace all            every flake with an image, whole flake, no click. Borders you made by hand
+                            are kept.
+       Trace flake…         the trace window: Auto trace / Next candidate, the wand (click the flake),
+                            the polygon tool, point editing, the rotate and stretch handles.
+  3. Reference angle (optional, circled ?): the lattice direction measured from the image's long side,
+     counter-clockwise (e.g. from AFM / SHG). It is needed only when the TWIST or an ALIGNMENT between layers
+     matters: UStack then turns each layer so its LATTICE lies at the twist you set.
+  4. Check thickness: reads the thickness from the colour (hBN, graphite, graphene only).
+
+  TMD stacks
+    - Torn-and-stacked halves often share one photo: in Trace flake…, use Cut (scissors). Draw a line
+      across the border, then give each piece a layer (default: this flake, then the other WSe2).
+    - Check thickness is not available for TMDs (the colour model knows only hBN and graphite).
+
+  Graphene stacks
+    - Monolayer graphene is too faint for the colour tracer. Use Find cut pieces… (trace window tool bar,
+      or Trace all): it counts graphene layers per pixel. In a photo of ONE monolayer cut into pieces, each
+      piece's border is its MONOLAYER part (folds, thicker graphite and tears are left out and shown dashed).
+      Piece 1 goes to the lowest graphene layer; press Reverse if the other end is the bottom.
+    - Auto trace on a graphene layer takes that layer's own piece; Next candidate goes to the next piece.
+    - Check thickness counts layers inside the border (monolayer µm², folds, thicker parts).
+    - Which end of a cut flake is the TOP layer is your choice: the photos do not show it.
+
+2.5 Flake layout — put the flakes on each other
+-----------------------------------------------
+The middle tab Flake layout shows the traced borders (no images):
+  - Click a line to select a flake; drag it to move it; use the round handle to turn it (Shift = 15° steps)
+    and the square handles to stretch it.
+  - Device layers keep their twist: turning one turns the others with it.
+  - Show metal parts: the planned or generated metal (fingers, contact gate, gates, contacts).
+  - Show etch borders (stacks with an etch): board etch (orange) and Hall-bar etch (violet), dashed while
+    they are only planned.
+  - Export to image… saves the canvas as a JPG.
+Flakes already found on the chip (Stage 2) are drawn dashed and locked here: they are where they are.
+
+Auto design… places the flakes for you (turn + shift only, never mirrored or resized) so that every rule
+holds and the Stage 2 patterns fit. In its window:
+  - choose the flakes it may move (untick the ones to keep fixed; flakes on the chip are always fixed),
+    "Keep the twist", and "Thorough";
+  - Run (Abort stops it), then browse the layouts. Each one says what it holds and what it gave up;
+  - a failed run offers "Ignore rules in this session" for margins / clearances it names (config/ is never
+    changed);
+  - Apply puts the borders there and keeps the planned metal. One Undo undoes it. The last run's layouts
+    are kept, so you can apply another one later.
+
+  TMD stacks (Xu structure: fingers written on the bottom hBN)
+    - It places the device layers so their overlap (the twisted region) holds the finger pairs. You can set
+      the count; otherwise it is what the bond pads take. Then it places the bottom hBN, bottom gate, top
+      gate, middle hBN, top-gate hBN and caps, in that order.
+    - Gates stick out on opposite sides. The contact-gate comb stays inside middle hBN ∩ bottom hBN, its
+      leads away from the top gate. Finger and contact-gate landings stay uncovered.
+    - "Metal kept as it is" lets it design around fingers / a contact gate already written.
+    - Mak (pre-patterned two-column electrodes): not supported yet.
+
+  Graphene stacks (metal bottom and top gate, MATTG)
+    - It finds the LONGEST Hall bar: device layers shifted to the longest strip across the gate (twist
+      kept), with the stack's turn on the gate free. If a smaller misalignment margin gives more probe arms,
+      only those longer layouts are listed, each labelled with the margin it needs.
+    - Only the monolayer counts as twisted region (folds and thicker parts are left out).
+    - The top hBN must lie under the top gate and its lead until the lead leaves the graphene. The bottom
+      hBN holds the window the board etch keeps and keeps the graphene off the bare bottom gate.
+    - The two metal gates are parallel, the top one over the bottom one. The bottom gate is horizontal in
+      Flake layout.
+    - Graphene stacks with a GRAPHITE bottom gate (Liqiao Xia, Rhombohedral templates): not supported yet.
+
+2.6 Structure tab — the 3D stack
+--------------------------------
+Drag to rotate, two-finger drag to move, pinch / wheel to zoom, double-click to reset. Click a legend
+swatch to hide / show that layer. The bar above the view:
+  Before Etch / After Etch   (stacks with an etch) after etch, only the device region is left
+  Separate Layers / Parts    gaps between every layer, or only between the parts that go down together
+  slider                     how far apart
+  Export to image…           JPG of the view as shown
+
+
+-----------------------------------------------------------------------------------------------------------
+3. STAGE 2 — EACH EBL STEP
+-----------------------------------------------------------------------------------------------------------
+
+Right tab Stage 2, with the EBL design canvas in the middle.
+
+3.1 Bond pads
+-------------
+Choose the chip pattern (bond pads + fan-out, markers, landing square):
+  - a preset, or Upload bond pads… (a GDS; pick the pattern if the file has several);
+  - Set as default (new devices start on it); Download pattern… writes it as a GDS.
+  - Graphene metal-gate devices start on the "MATTG batch 2 chip".
+  - Switching presets moves everything already on the chip with it. If a device's flakes were left at
+    another chip's site, the card warns you and offers "Move them onto this chip".
+
+3.2 EBL steps
+-------------
+The device's steps come from its template, in process order. Drag a row (or use ↑ / ↓) to reorder;
+Edit steps… adds or drops steps. Click a step's name to open its card. The ^ at a card's top right folds
+it.
+
+  TMD stacks (Xu):            Hall bars → Contact gate → Electrodes to the bond pads
+  TMD stacks (Mak):           Hall bars → Contact gate → Split gate → Electrodes
+  Graphene, metal gates:      Metal bottom gate → Board etch → Metal top gate → Hall-bar etch → Contacts
+  Graphene, graphite gates:   (Board etch →) Metal top gate → Hall-bar etch → Contacts  (Xia)
+                              Hall-bar etch → Contacts  (Rhombohedral)
+
+3.3 The step card, top to bottom (same for every stack)
+------------------------------------------------------
+  a) Images of the sample up to this point
+       Load what you have. One of 5x / 10x / 20x is needed to fix the alignment; higher magnifications make
+       it more precise.
+
+  b) Alignment to the bond pads
+       Align to bond pads: low magnification onto the pads and markers, then each higher magnification
+       onto the one before.
+       Manual alignment…: place an image by hand (drag, turn, scale with the frame's handles), or pick
+       pairs of points and fit them.
+       Tick "Images mirrored" if they are.
+
+  c) LUT image (Graphene stacks only — see 3.4)
+
+  d) Flakes on the chip
+       Locate flakes: finds each traced flake in the aligned images.
+         - Flakes found at an earlier step are reused. Clear a flake to look for it again.
+         - Flakes dropped since the previous step are found in what changed between the two steps' images.
+         - The other flakes are placed through Flake layout (dashed, "projected").
+       Draw outline: draws or adjusts the selected flake's outline on an aligned image.
+         - Select several rows (Shift / ⌘-click) to draw them one after the other: "Next layer ›".
+         - Import border brings in the border traced in Flake images.
+         - Delete removes the outline. The flake then goes back to its traced border in Flake layout and
+           Structure.
+       Flakes found on the chip give Flake layout and the 3D stack their real shapes and places.
+       "Locate the fingers / contact gate" (later steps): finds where the previous pattern was really
+       written; "Use as designed" undoes that.
+
+  e) Bubbles, cracks and stray flakes
+       Find: looks for them in the aligned images. Stray flakes are coloured by material: graphite red,
+       hBN blue, other green.
+       Draw / edit…: correct them. Your corrections teach the classifier.
+       The patterns and electrodes keep off them. A later step's list replaces the earlier one.
+
+  f) Pattern
+       Generate: draws the step's pattern on the canvas (editable).
+       Draw …: draws or adjusts it by hand in its own window.
+       Check: every rule, met or not, in a window. Missing values can be typed there; rows with a place
+       centre the canvas.
+       Export GDS…: the device's folder by default, or another folder. The GDS layer of a new purpose is
+       asked once. Tick "Include the traced flake outlines" to add each flake's outline on its own layer.
+
+     Red circles on the canvas are errors. Click one to see it, then:
+       Change rule…  edit the lab value behind it
+       Accept        keep this place as it is: it no longer stops the export
+
+3.4 Stage 2 by kind of stack
+----------------------------
+  TMD stacks — Xu structure
+    Hall bars
+      - The TMD halves are not on the chip yet when the fingers are written. Use "Plan from flake images"
+        (or Auto design's layout) to put their borders on the bond-pad site; drag and turn each one. The
+        twisted region is their overlap.
+      - Generate fits as many finger pairs as the twisted region holds ("Pairs at most" caps it; "Array
+        axis" fixes the angle). Each finger runs as long as the bottom hBN allows and bends round bubbles.
+    Contact gate
+      - Locate the fingers first. Generate gives every finger a tooth (source and drain too), keeps the bus
+        a preset gap from the TMD and inside the middle hBN ∩ bottom hBN, and leads each bus to a far corner
+        of the middle hBN.
+    Electrodes to the bond pads
+      - Locate the contact gate and the flakes above the fingers (top hBN, top gate).
+      - Bond-Pad Leads › Check leads (5x image): leads joined by stray graphite are not used. If there are
+        not enough leads, use "Fingers to connect…".
+      - "Generate all" (or one group at a time: Hall-bar, contact-gate, top-gate, bottom-gate electrodes)
+        routes every electrode to a free lead without crossings. They keep off the exposed graphite gates,
+        the bubbles / stray flakes and each other, and each ends in a landing square on its lead.
+  TMD stacks — Mak structure
+    - The electrodes are pre-patterned on the chip as two columns of fingers; the graphite bottom gate lies
+      in the gap between them. The Hall-bar, contact-gate and electrode generators were built on the Xu
+      structure: check their result here. The Split gate has no generator: draw it (Draw …).
+
+  Graphene stacks — metal gates (MATTG)
+    Metal bottom gate
+      - Written on the bare chip, no image needed. Generate puts the lab's gate strip at the bond-pad site;
+        Draw bottom gate… moves it or redraws it.
+    Board etch (the first step with the stack on the chip)
+      - Images and alignment as usual.
+      - LUT image (50x or 100x, taken where the bright-field image of that objective was): Load… — it is
+        placed on the aligned images automatically ("Place again" retries).
+      - Locate flakes: hBN in bright field; GRAPHENE ONLY ON THE LUT IMAGE (without one, the graphene layers
+        are not looked for, and you are asked to load it). Draw outline offers the LUT image as background.
+      - Twisted region: the overlap of the located graphene layers, or "Twisted region on the LUT image…":
+        find it with a click (Shift-click adds a piece, e.g. across the gate) or draw it.
+      - Generate fits the Hall-bar plan (probe arms, source / drain, top gate and its lead, the window the
+        board etch keeps; "Arms at most" caps it) and draws the board-etch exposure. Without located flakes
+        the stack's outline from the LUT is etched.
+    Metal top gate, Hall-bar etch
+      - Generate uses the same Hall-bar plan (dashed on the canvas: Layers › Hall-bar plan).
+    Contacts
+      - Generate puts a contact on every arm end and the gate ends, then routes them to the bond pads.
+
+  Graphene stacks — graphite bottom gate, metal top gate (Liqiao Xia)
+    - Same steps as the metal-gate case, without the Metal bottom gate step. The Hall bar runs along the
+      GRAPHITE bottom gate, so locate it (or draw its outline) at the Board etch step before Generate.
+  Graphene stacks — graphite gates only (Rhombohedral)
+    - Images, alignment, LUT, Locate flakes and bubbles work as above.
+    - Hall-bar etch and Contacts have no generator yet: draw each pattern with Draw …, then Check and Export
+      GDS.
+
+3.5 The EBL canvas
+------------------
+  - Layers (button at the top right of the canvas): show / hide the bond pads, image, each flake, twisted
+    region, patterns, bubbles, check marks, and "Not on the chip yet". Show all / Hide all / Only image.
+  - Image on canvas (its own card): any step's image at any magnification.
+  - Tools:
+      pointer   drag empty space to pan, drag a line to move an outline
+      polygon   click the corners; click the FIRST point again to close (it snaps), or double-click / Enter
+      add point, select points, measure (double-click clears)
+  - Selected outline: round handle = turn, square handles = stretch (Shift keeps proportions, Alt / Option
+    from the middle). Shift-click adds more outlines to the selection.
+  - Delete / Backspace: removes the selected points, or (with no point selected, in the drawing windows)
+    the selected shape.
+  - Trackpad: two fingers move, pinch zooms, twist turns the view (EBL canvas). The View rotation box sets
+    the angle.
+
+3.6 Merge & Export
+------------------
+Choose the steps to put into one GDS with the bond pads, each step on its own layer. Pick the folder and
+file name as for Export GDS….
+
+
+-----------------------------------------------------------------------------------------------------------
+4. TYPICAL SESSIONS
+-----------------------------------------------------------------------------------------------------------
+
+TMD (Xu) device, from flakes to the first exposure
+  New device (Xu template) → Stack: twist, thicknesses → Configure → Check → Flake images: upload, Trace
+  all, Cut the halves → Flake layout: Auto design → Apply → Structure: look it over → Save →
+  Stage 2: bond pads → Hall bars: images, Align, Locate flakes, (plan the TMD halves) → Generate → Check →
+  Export GDS.
+  After writing and dropping the next flakes: Contact gate: new images, Align, Locate the fingers, Locate
+  flakes → Generate → Check → Export. Then Electrodes: …, Check leads, Generate all, Check, Export.
+  Merge & Export when you want everything in one file.
+
+Graphene device with metal gates (MATTG)
+  New device (MATTG template) → Stack: twists → Flake images: upload the cut monolayer photo, Find cut
+  pieces…, hBN photos, Trace all → Flake layout: Auto design (longest Hall bar) → Apply → Save →
+  Stage 2: Metal bottom gate: Generate → Export.
+  After the drop: Board etch: images, Align, LUT image, Locate flakes (graphene on the LUT), twisted region
+  → Generate → Check → Export. Then Metal top gate → Hall-bar etch → Contacts, each Generate → Check →
+  Export, new images as the sample changes.
+
+If the stack lands on the chip turned or shifted against the auto design's plan, the planned top gate
+follows the real bottom gate, but the planned arms may no longer sit on the graphene. Run Auto design again:
+the flakes on the chip stay where they are.
+
+
+-----------------------------------------------------------------------------------------------------------
+5. WHERE THINGS ARE SAVED
+-----------------------------------------------------------------------------------------------------------
+  library/devices/<device>/spec.json         the device (Stage 1 and Stage 2)
+  library/devices/<device>/images/           the images you loaded (copied there)
+  library/devices/<device>/stage2/<step>/    exported GDS files (default folder)
+  library/templates/                         lab templates (and edits of the built-in ones)
+  library/bondpads/                          bond-pad presets
+  config/                                    the lab configuration (rules, layers, materials, presets)

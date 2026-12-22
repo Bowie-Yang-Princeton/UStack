@@ -209,17 +209,17 @@
       }
     },
     "ebl.etch_mask_overhang_um": {
-      "value": null,
+      "value": 0.0,
       "unit": "um",
       "kind": "min",
       "severity": "error",
-      "status": "missing",
+      "status": "approved",
       "applies_to": [
         "all"
       ],
       "description": "How far an etch mask (Hall-bar etch, board etch) reaches beyond the flake edge it must clear.",
       "source": {
-        "doc": "not in the attached documents",
+        "doc": "Entered in UStack by user on 2026-12-17",
         "quote": ""
       }
     },

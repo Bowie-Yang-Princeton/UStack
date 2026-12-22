@@ -249,3 +249,24 @@ def test_descriptions_under_titles_become_info_icons(cfg):
     assert texts[0].startswith("Load what you have") and "Upload one image" in texts[1] and "chip pattern" in texts[1]
     modernize(root)                                                              # twice: nothing folded again
     assert len(root.findChildren(InfoIcon)) == 2
+
+
+def test_the_info_box_stays_inside_the_window(cfg):
+    app = _app()
+    from ustack.ui.style import InfoIcon, QtCore, QtWidgets, info_popup
+    win = QtWidgets.QWidget()
+    win.setGeometry(100, 100, 500, 400)
+    lay = QtWidgets.QHBoxLayout(win)
+    lay.addStretch(1)
+    icon = InfoIcon("A long description of the section. " * 12)
+    lay.addWidget(icon)                                                         # at the window's right edge
+    win.show()
+    app.processEvents()
+    info_popup().show_for(icon, icon.description)
+    box = info_popup().frameGeometry()
+    area = win.frameGeometry()
+    assert box.width() <= 320 and box.right() <= area.right() and box.left() >= area.left()
+    assert box.height() > 3 * info_popup().text.fontMetrics().height()          # wrapped, not one long line
+    icon.leaveEvent(QtCore.QEvent(QtCore.QEvent.Type.Leave))
+    assert not info_popup().isVisible()
+    win.close()

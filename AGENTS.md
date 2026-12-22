@@ -1,7 +1,7 @@
 # AGENTS.md — handoff for AI agents working on UStack
 
 Read this first. It tells you what UStack is, how it is put together, the rules you must keep,
-what is done, what is not, and what the lab still has to supply. Last updated 2026-12-16 (planned graphene metal follows the real bottom gate; a deleted chip shape is traced again from the layer's image when its border was not kept; Auto trace on graphene takes its monolayer piece, the colour tracer puts pieces mostly outside the photo last; 2026-12-14: the board etch's strip under the top-gate lead ends where it leaves the graphene — after etch only the device region; LUT image before the flakes, graphene located on it; a drawn polygon closes on its first point; several flakes drawn one after the other; Delete removes the chosen shape in the drawing windows; a flake drawn then deleted in Stage 2 goes back to its traced border; section descriptions behind an ⓘ next to the title; 2026-12-10: graphene auto design: only the longest Hall bar (longer layouts with less misalignment margin replace the shorter ones), progress ≤ 100 %; etch borders in Flake layout, Structure before / after etch, its bar tidied; shapes with holes drawn without cut lines; stranded flakes moved onto the chip; bond-pad switch moves the chip data, auto design off-gate message, copyable text, auto design window wraps; graphene twisted region from the LUT image; Draw bottom gate without images; MATTG bond-pad preset; 2026-12-09: graphene top hBN covers the top gate and its lead's exit, not all the graphene; metal gates parallel; graphene layer counts and the
+what is done, what is not, and what the lab still has to supply. Last updated 2026-12-20 (a twisted region set on the LUT image unticks the graphene outlines in the EBL canvas's Layers card; 2026-12-16: planned graphene metal follows the real bottom gate; a deleted chip shape is traced again from the layer's image when its border was not kept; Auto trace on graphene takes its monolayer piece, the colour tracer puts pieces mostly outside the photo last; 2026-12-14: the board etch's strip under the top-gate lead ends where it leaves the graphene — after etch only the device region; LUT image before the flakes, graphene located on it; a drawn polygon closes on its first point; several flakes drawn one after the other; Delete removes the chosen shape in the drawing windows; a flake drawn then deleted in Stage 2 goes back to its traced border; section descriptions behind an ⓘ next to the title; 2026-12-10: graphene auto design: only the longest Hall bar (longer layouts with less misalignment margin replace the shorter ones), progress ≤ 100 %; etch borders in Flake layout, Structure before / after etch, its bar tidied; shapes with holes drawn without cut lines; stranded flakes moved onto the chip; bond-pad switch moves the chip data, auto design off-gate message, copyable text, auto design window wraps; graphene twisted region from the LUT image; Draw bottom gate without images; MATTG bond-pad preset; 2026-12-09: graphene top hBN covers the top gate and its lead's exit, not all the graphene; metal gates parallel; graphene layer counts and the
 cut pieces of one monolayer found in the lab's labelled photos — folds / thicker graphite left out of the borders and of the
 twisted region —, hBN reach round the twisted region learned; 2026-12-08: Flake layout › Auto design for
 graphene with metal gates, checked against the lab's MATTG2.pptx flake layouts; 2026-12-07: graphene with metal gates and a
@@ -1183,7 +1183,7 @@ User decisions (v0.5, 2026-11-17):
   no record (they stay).
 - (2026-12-14, user) **Section descriptions behind an ⓘ**: `widgets.fold_descriptions` (run by `modernize`) turns a wrapped
   label of role "hint" right under a section title (`cardTitle`) into a small ⓘ next to the title (`style.InfoIcon`: its
-  text in a box while the mouse is on it); a card whose body starts with such a label puts it in the card's ⓘ. `Card(title,
+  text in a box while the mouse is on it — `style.InfoPopup` (2026-12-16, user: Qt's tooltip ran past the app's right border): wrapped, at most 320 px wide, moved left / above so it stays inside the window and the screen); a card whose body starts with such a label puts it in the card's ⓘ. `Card(title,
   hint)` shows the hint as that ⓘ (before: an invisible tooltip on the title). The labels are hidden, not deleted. Status
   lines (roles muted / faint) stay visible — write a static description with role "hint", a status with "muted" / "faint".
   The step card no longer repeats the step's blurb (it is the card's ⓘ).
@@ -1209,6 +1209,11 @@ User decisions (v0.5, 2026-11-17):
   edge cuts it off (its seed — the distance-transform peak — on the edge: most of it lies outside the photo) after the
   others (`edge` key); a graphite strip running across the field is widest inside it and keeps its place (lab tracing
   benchmark unchanged).
+
+- (2026-12-20, user) **Twisted region from the LUT → graphene outlines off the EBL canvas**: `EBLFlowPanel.set_twisted_from_lut`
+  adds `flake:<uid>` of every graphene layer (`thickness.is_graphene`) to `hidden` (and drops them from `shown_plans`) when a
+  region is set (found / drawn / edited / from the plan); clearing it ticks them again. Ticking one by hand in Layers shows it
+  as before; saved with `Flow.ui["hidden"]`. Test: `tests/test_lut.py::test_graphene_hall_bar_from_the_lut_alone`.
 
 ## 3. Layout of the repository
 
